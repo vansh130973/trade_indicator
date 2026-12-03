@@ -289,6 +289,69 @@ export function validatedCandleClose(c: Candle, timeframe: Timeframe, options: C
   return bucketClose;
 }
 
+/** Audit closed intraday buckets in an explicit NSE/BSE/NFO time window. */
+export function auditIntradayCandleCoverage(
+  candles: readonly Candle[],
+  timeframe: Timeframe,
+  options: CandleCalendarOptions & {
+    fromUtcMs: number;
+    toUtcMs: number;
+    nowMs?: number;
+    requireVolume?: boolean;
+  },
+) {
+  const exchange = options.exchangeCode ?? 'NSE';
+  const timezone = options.timezone ?? 'Asia/Kolkata';
+  const { fromUtcMs: from, toUtcMs: to } = options;
+  const now = options.nowMs ?? Date.now();
+  const interval = TIMEFRAME_MS[timeframe];
+  if (!['NSE', 'BSE', 'NFO'].includes(exchange) || timezone !== 'Asia/Kolkata' ||
+      !['M1', 'M3', 'M5', 'M15', 'M30', 'H1'].includes(timeframe)) {
+    throw new Error('Coverage audit supports Indian intraday sessions M1 through H1 only');
+  }
+  if (![from, to, now].every(Number.isSafeInteger) || from <= 0 || from >= to ||
+      to > 4133980800000 || to - from > 31 * 86_400_000) {
+    throw new Error('Coverage audit requires a valid range of at most 31 days');
+  }
+  const cutoff = Math.min(now, to);
+  const holidays = options.holidays ?? [];
+  const calendar = { ...options, exchangeCode: exchange, timezone, holidays };
+  const expected = buildExpectedComponentTimestamps(from, cutoff, interval, exchange, timezone, holidays, options.shortenedCloseByDate)
+    .filter(ts => resolveSessionBucket(ts, timeframe, exchange, timezone, options.shortenedCloseByDate, holidays).bucketClose <= cutoff);
+  const expectedSet = new Set(expected);
+  const valid = new Set<number>();
+  const seen = new Set<number>();
+  const duplicates = new Set<number>();
+  const invalid = new Set<number>();
+  const zeroVolume = new Set<number>();
+  for (const candle of candles) {
+    if (!expectedSet.has(candle.timestamp)) continue; // out-of-window and forming bars are not audited
+    if (seen.has(candle.timestamp)) duplicates.add(candle.timestamp);
+    seen.add(candle.timestamp);
+    const close = validatedCandleClose(candle, timeframe, calendar);
+    if (close === null || close > cutoff || candle.dataSource !== 'LIVE') {
+      invalid.add(candle.timestamp);
+      continue;
+    }
+    if (candle.volume === 0) zeroVolume.add(candle.timestamp);
+    valid.add(candle.timestamp);
+  }
+  const missing = expected.filter(ts => !valid.has(ts));
+  const sorted = (values: Set<number>) => [...values].sort((a, b) => a - b);
+  const complete = expected.length > 0 && missing.length === 0 && invalid.size === 0 && duplicates.size === 0 &&
+    (!options.requireVolume || zeroVolume.size === 0);
+  return {
+    complete,
+    expectedCount: expected.length,
+    validCount: valid.size,
+    missingTimestamps: missing,
+    duplicateTimestamps: sorted(duplicates),
+    invalidTimestamps: sorted(invalid),
+    zeroVolumeTimestamps: sorted(zeroVolume),
+    coveragePct: expected.length ? 100 * valid.size / expected.length : null,
+  };
+}
+
 /** No later, fully closed scheduled HTF bar may be missing. */
 export function isHtfFresh(lastClose: number, chartClose: number, timeframe: Timeframe, options: CandleCalendarOptions = {}): boolean {
   if (lastClose > chartClose) return false;
