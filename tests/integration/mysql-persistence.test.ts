@@ -4,9 +4,26 @@ import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApiApp } from '../../apps/api/src/app.js';
 
-const TEST_DB_URL =
-  process.env.TEST_DATABASE_URL ??
-  'mysql://tradepulse:tradepulse_dev_password@127.0.0.1:13306/tradepulse_x_test';
+const TEST_DB_URL = (() => {
+  const value = process.env.TEST_DATABASE_URL;
+
+  if (!value) {
+    throw new Error('TEST_DATABASE_URL_REQUIRED');
+  }
+
+  const url = new URL(value);
+
+  if (
+    url.protocol !== 'mysql:' ||
+    !['127.0.0.1', 'localhost'].includes(url.hostname) ||
+    url.port !== '13306' ||
+    url.pathname !== '/tradepulse_x_test'
+  ) {
+    throw new Error('UNSAFE_TEST_DATABASE');
+  }
+
+  return value;
+})();
 
 describe('Real MySQL Prisma Integration & Restart Persistence Tests (Defects 11 & 15)', () => {
   let prisma: PrismaClient;

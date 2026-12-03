@@ -1,4 +1,4 @@
-FROM node:22-alpine AS builder
+FROM node:24-alpine AS builder
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY apps/api/package.json ./apps/api/package.json
@@ -14,8 +14,9 @@ COPY packages/notifications/package.json ./packages/notifications/package.json
 COPY packages/strategy-engine/package.json ./packages/strategy-engine/package.json
 COPY packages/broker-adapters/package.json ./packages/broker-adapters/package.json
 RUN npm ci
+COPY packages/ ./packages/
 COPY apps/web/ ./apps/web/
-RUN npm --workspace=@tradepulse/web run build
+RUN npm run build:packages && npm --workspace=@tradepulse/web run build
 
 FROM nginx:1.27-alpine
 COPY --from=builder /app/apps/web/dist /usr/share/nginx/html

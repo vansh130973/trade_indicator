@@ -16,20 +16,21 @@ import {
 import { evaluateStrategySeries, type EvaluatedSignalWithEvents } from '@tradepulse/strategy-engine';
 import type { PlatformRepository, StoredSignalRecord } from './repositories/types.js';
 import { checkCandleDataFreshness, type LiveMarketPipeline } from './services/live-market.js';
+import { loadAuditedSignalWindow } from './services/audited-signal-window.js';
 import type { QueueManager } from './services/queues.js';
 
 export interface StoredScannerRow {
   id: string;
   symbol: string;
   tradingSymbol: string;
-  price: number;
-  changePct: number;
+  price: number | null;
+  changePct: number | null;
   signalType: EvaluatedSignalWithEvents['signalType'];
   displayLabel: EvaluatedSignalWithEvents['displayLabel'];
   score: number;
   scoreClassification: EvaluatedSignalWithEvents['scoreClassification'];
   marketCondition: EvaluatedSignalWithEvents['marketCondition'];
-  entryPrice: number;
+  entryPrice: number | null;
   stopLoss: number | null;
   target1: number | null;
   target2: number | null;
@@ -42,6 +43,7 @@ export interface StoredScannerRow {
   dataSource: DataSourceMode;
   strategyVersion: string;
   explanation: string;
+  previewExpiresAt?: number;
 }
 
 export interface MarketRuntimeContext {
@@ -59,8 +61,8 @@ export async function getInstrumentCandles(
   ctx: MarketRuntimeContext,
   instrument: InstrumentSpec,
   timeframe: Timeframe,
-  options?: { count?: number; fromUtcMs?: number; toUtcMs?: number; warmupBars?: number },
-): Promise<{ candles: Candle[]; dataSource: DataSourceMode; isDataFresh: boolean; dataAgeMs: number }> {
+  options?: { count?: number; fromUtcMs?: number; toUtcMs?: number; warmupBars?: number; forSignals?: boolean },
+): Promise<{ candles: Candle[]; dataSource: DataSourceMode; isDataFresh: boolean; dataAgeMs: number; qualityReason?: string | null }> {
   const interval = TIMEFRAME_MS[timeframe];
   const hasExplicitRange = options?.fromUtcMs !== undefined && options?.count === undefined;
   const count = options?.count ?? 200;
@@ -70,6 +72,13 @@ export async function getInstrumentCandles(
   const fetchFromMs = evalFromMs - warmupBars * interval;
 
   if (ctx.mode === 'LIVE') {
+    if (options?.forSignals) {
+      const result = await loadAuditedSignalWindow(ctx.liveAdapter, instrument, timeframe,
+        await ctx.repo.getExchangeHolidays(instrument.exchangeCode), count);
+      return { candles: result.candles, dataSource: 'LIVE', isDataFresh: result.reason === null,
+        dataAgeMs: result.candles.length ? Math.max(0, Date.now() - result.candles.at(-1)!.timestamp - interval) : Number.MAX_SAFE_INTEGER,
+        qualityReason: result.reason };
+    }
     if (!ctx.liveAdapter || !ctx.liveAdapter.getHealth().connected) {
       throw new Error('LIVE_MODE_NO_BROKER: Live market data requires an authenticated broker session.');
     }
@@ -168,12 +177,24 @@ export async function runMarketScan(
     : allInstruments;
 
   const rows: StoredScannerRow[] = [];
+  if (ctx.mode === 'LIVE') ctx.scannerResults = []; // do not retain previous actionable rows during a new scan
+  const waitRow = (inst: InstrumentSpec, reason: string): StoredScannerRow => ({
+    id: `scan_${inst.tradingSymbol}_${timeframe}`, symbol: inst.symbol, tradingSymbol: inst.tradingSymbol,
+    price: null, changePct: null, signalType: 'WAIT', displayLabel: 'WAIT', score: 0,
+    scoreClassification: 'WEAK', marketCondition: 'INSUFFICIENT_DATA', entryPrice: null, stopLoss: null,
+    target1: null, target2: null, target3: null, riskRewardRatio: null, timeframe, detectedAt: Date.now(),
+    isDataFresh: false, dataAgeMs: Number.MAX_SAFE_INTEGER, dataSource: 'LIVE', strategyVersion: spec.version, explanation: reason,
+  });
 
   for (const inst of targetInstruments) {
     try {
-      const { candles, dataSource, isDataFresh, dataAgeMs } = await getInstrumentCandles(ctx, inst, timeframe, {
-        count: 200,
+      const { candles, dataSource, isDataFresh, dataAgeMs, qualityReason } = await getInstrumentCandles(ctx, inst, timeframe, {
+        count: 200, forSignals: true,
       });
+      if (ctx.mode === 'LIVE' && (qualityReason || !isDataFresh || candles.length < 2)) {
+        rows.push(waitRow(inst, qualityReason ?? 'INSUFFICIENT_DATA'));
+        continue;
+      }
       if (candles.length < 2) continue;
 
       const holidays = await ctx.repo.getExchangeHolidays(inst.exchangeCode);
@@ -202,6 +223,10 @@ export async function runMarketScan(
       });
 
       const latest = evaluated[evaluated.length - 1];
+      if (ctx.mode === 'LIVE' && (!session.isOpen || !latest || Date.now() - latest.detectedAt >= TIMEFRAME_MS[timeframe])) {
+        rows.push(waitRow(inst, 'STALE_OR_CLOSED_SESSION'));
+        continue;
+      }
       const prevBar = candles[candles.length - 2];
       const lastBar = candles[candles.length - 1];
       const changePct = Number((((lastBar.close - prevBar.close) / prevBar.close) * 100).toFixed(2));
@@ -230,11 +255,12 @@ export async function runMarketScan(
         dataSource,
         strategyVersion: spec.version,
         explanation: latest.explanation,
+        ...(ctx.mode === 'LIVE' ? { previewExpiresAt: latest.detectedAt + TIMEFRAME_MS[timeframe] } : {}),
       };
       rows.push(row);
 
       if (
-        isDataFresh &&
+        ctx.mode === 'DEMO' && isDataFresh &&
         (latest.signalType === 'LONG_ENTRY' ||
           latest.signalType === 'SHORT_ENTRY' ||
           latest.signalType === 'LONG_EXIT' ||
@@ -244,7 +270,7 @@ export async function runMarketScan(
         await persistEvaluatedSignal(ctx, userId, inst, activeStrat.versionId, activeStrat.slug, latest);
       }
 
-      if (ctx.queues) {
+      if (ctx.queues && ctx.mode === 'DEMO') {
         await ctx.queues.enqueueScanJob({
           mode: ctx.mode,
           symbol: inst.tradingSymbol,
@@ -252,13 +278,29 @@ export async function runMarketScan(
         });
       }
     } catch (err) {
-      if (ctx.mode === 'LIVE') throw err;
+      if (ctx.mode === 'LIVE') rows.push(waitRow(inst, 'SCAN_FAILED'));
+      void err;
     }
   }
 
   ctx.scannerResults = rows.sort((a, b) => b.score - a.score);
+  ctx.scannerResults = currentScannerRows(ctx);
   ctx.emitEvent?.('scanner:update', { results: ctx.scannerResults, updatedAt: Date.now() });
   return ctx.scannerResults;
+}
+
+/** Never serve an expired actionable LIVE preview as current. */
+export function currentScannerRows(ctx: MarketRuntimeContext, now = Date.now()): StoredScannerRow[] {
+  if (ctx.mode !== 'LIVE') return ctx.scannerResults;
+  return ctx.scannerResults.map(row => {
+    if (row.signalType === 'WAIT' && !row.isDataFresh) return row;
+    if (ctx.liveAdapter?.getHealth().connected && checkExchangeSession(now, 'NSE').isOpen &&
+        row.dataSource === 'LIVE' && row.isDataFresh && row.previewExpiresAt !== undefined && now < row.previewExpiresAt) return row;
+    return { ...row, price: null, changePct: null, signalType: 'WAIT', displayLabel: 'WAIT', score: 0,
+      scoreClassification: 'WEAK', marketCondition: 'INSUFFICIENT_DATA', entryPrice: null, stopLoss: null,
+      target1: null, target2: null, target3: null, riskRewardRatio: null, isDataFresh: false,
+      dataAgeMs: Number.MAX_SAFE_INTEGER, explanation: 'PREVIEW_EXPIRED_OR_BROKER_UNAVAILABLE' };
+  });
 }
 
 export async function persistEvaluatedSignal(
@@ -269,6 +311,7 @@ export async function persistEvaluatedSignal(
   strategySlug: string,
   signal: EvaluatedSignalWithEvents,
 ): Promise<StoredSignalRecord | null> {
+  if (ctx.mode === 'LIVE') return null; // Phase 5A read-only preview, dispatch held until verification
   const saved = await ctx.repo.persistSignal(inst, strategyVersionId, signal);
   if (!saved) return null;
 

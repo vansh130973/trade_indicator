@@ -1,3 +1,4 @@
+/* global process:readonly, console:readonly */
 // Read-only diagnostic: no persistence, signals or order submission.
 process.env.LOG_LEVEL = 'silent';
 const { AngelOneSmartApiAdapter } = await import('@tradepulse/broker-adapters');
@@ -31,5 +32,11 @@ try {
   if (!result.after.complete) process.exitCode = 2;
 } catch (error) {
   console.error('Recovery diagnostic failed:', error instanceof Error ? error.name : 'UnknownError');
+
+  if (error?.name === 'HistoricalRequestError') {
+    console.error('Error code:', error.code);
+    console.error('HTTP status:', error.httpStatus ?? 'N/A');
+    console.error('Retryable:', error.retryable);
+  }
   process.exitCode = 1;
 } finally { await adapter.disconnect(); }

@@ -2,7 +2,7 @@ import type { Candle } from '@tradepulse/shared';
 import { IncrementalSMA } from './moving-averages.js';
 
 function getSessionDayKey(utcMs: number, timezone: string): string {
-  return new Intl.DateTimeFormat('en-CA', {
+  return getCachedDateTimeFormatter('en-CA', {
     timeZone: timezone,
     year: 'numeric',
     month: '2-digit',
@@ -192,4 +192,31 @@ export function analyzeOiAndPcr(input: {
   else if (oiPcr <= 0.75) interpretation = 'BEARISH_WRITING';
 
   return { oiPcr, volumePcr, callOiChange, putOiChange, interpretation };
+}
+
+
+// Reuse timezone formatters without caching candle data.
+const dateTimeFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getCachedDateTimeFormatter(
+  locale: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  if (!options.timeZone) {
+    return new Intl.DateTimeFormat(locale, options);
+  }
+
+  const key = JSON.stringify([locale, options]);
+  const cached = dateTimeFormatterCache.get(key);
+
+  if (cached) return cached;
+
+  const formatter = new Intl.DateTimeFormat(locale, options);
+
+  if (dateTimeFormatterCache.size >= 32) {
+    dateTimeFormatterCache.clear();
+  }
+
+  dateTimeFormatterCache.set(key, formatter);
+  return formatter;
 }

@@ -14,3 +14,16 @@ logs/
 *.log
 coverage/
 test-results/
+
+# Security exclusions
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.bak
+**/.git
+**/credentials.json
+**/service-account.json
+playwright-report/

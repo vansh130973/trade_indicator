@@ -1,3 +1,4 @@
+/* global Response:readonly */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchHistoricalJson, HistoricalRequestGate } from '../packages/broker-adapters/src/adapters/historical-http.ts';

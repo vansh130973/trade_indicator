@@ -55,6 +55,7 @@ import { PrismaPlatformRepository } from './repositories/prisma-repo.js';
 import type { PlatformRepository } from './repositories/types.js';
 import {
   buildIndicatorOverlaySeries,
+  currentScannerRows,
   getInstrumentCandles,
   persistEvaluatedSignal,
   runMarketScan,
@@ -544,8 +545,8 @@ export function createApiApp(options?: {
         return;
       }
 
-      const { candles, dataSource, isDataFresh, dataAgeMs } = await getInstrumentCandles(runtime, inst, timeframe, {
-        count: 220,
+      const { candles, dataSource, isDataFresh, dataAgeMs, qualityReason } = await getInstrumentCandles(runtime, inst, timeframe, {
+        count: 220, forSignals: true,
       });
       const strategies = await repo.listStrategies();
       const baseSpec = strategies[0].spec;
@@ -561,7 +562,7 @@ export function createApiApp(options?: {
 
       const session = checkExchangeSession(Date.now(), inst.exchangeCode, holidays);
       const indicators = buildIndicatorOverlaySeries(candles, inst.timezone);
-      const signals = evaluateStrategySeries({
+      const signals = runtime.mode === 'LIVE' && (qualityReason || !isDataFresh || !session.isOpen) ? [] : evaluateStrategySeries({
         instrument: inst,
         candles,
         htfCandles,
@@ -579,6 +580,7 @@ export function createApiApp(options?: {
         dataSource,
         isDataFresh,
         dataAgeMs,
+        qualityReason: qualityReason ?? (runtime.mode === 'LIVE' && !session.isOpen ? 'MARKET_CLOSED' : null),
         candles,
         indicators,
         signals: signals.filter((s) => s.signalType !== 'WAIT' && s.signalType !== 'HOLD'),
@@ -657,7 +659,7 @@ export function createApiApp(options?: {
       }
       const strategies = await repo.listStrategies();
       res.json({
-        results: runtime.scannerResults,
+        results: currentScannerRows(runtime),
         mode: runtime.mode,
         strategyVersion: strategies[0]?.spec.version ?? 'v1.4.0',
       });
@@ -682,7 +684,7 @@ export function createApiApp(options?: {
   });
 
   v1.get('/scanner/results', requireAuth, (_req, res) => {
-    res.json({ results: runtime.scannerResults, mode: runtime.mode });
+    res.json({ results: currentScannerRows(runtime), mode: runtime.mode });
   });
 
   // =========================================================================
@@ -1265,13 +1267,9 @@ export function createApiApp(options?: {
           mpin: data.mpin,
           totpSecret: data.totpSecret,
         });
-      } catch (err) {
-        // Sanitize error so credentials/tokens/secrets are NEVER echoed back
-        const rawMsg = err instanceof Error ? err.message : 'Angel One authentication failed.';
-        const safeMsg = rawMsg
-          .replace(data.apiKey, '[REDACTED]')
-          .replace(data.mpin ?? '', '[REDACTED]')
-          .replace(data.totpSecret ?? '', '[REDACTED]');
+      } catch {
+        // Never expose raw broker errors or credential values.
+        const safeMsg = 'Angel One authentication failed.';
         runtime.emitEvent?.('broker:error', { provider: data.provider, message: safeMsg });
         res.status(502).json({ error: { code: 'BROKER_AUTH_FAILED', message: safeMsg } });
         return;
@@ -1587,6 +1585,10 @@ export function createApiApp(options?: {
         return;
       }
 
+      if (runtime.mode === 'LIVE') {
+        res.status(503).json({ error: { code: 'LIVE_PREVIEW_ONLY', message: 'Live signal dispatch is held pending integrity verification.' } });
+        return;
+      }
       const parsed = TradingViewWebhookSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: { code: 'VALIDATION_ERROR', details: parsed.error.flatten() } });

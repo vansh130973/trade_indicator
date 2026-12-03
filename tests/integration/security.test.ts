@@ -1,5 +1,10 @@
 import http from 'node:http';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { AngelOneSmartApiAdapter } from '@tradepulse/broker-adapters';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 import { loadEnvConfig, verifyTimingSafeSecret } from '@tradepulse/shared';
 import { createApiApp } from '../../apps/api/src/app.js';
 
@@ -119,6 +124,11 @@ describe('Security Hardening Tests (Phase 6 & Regression 12, 20)', () => {
     const secretMpin = '884422';
     const secretTotp = 'JBSWY3DPEHPK3PXP';
 
+    const authMock = vi.spyOn(AngelOneSmartApiAdapter.prototype, 'authenticate')
+      .mockRejectedValueOnce(new Error(
+        `${secretApiKey} ${secretApiKey} ${secretMpin} ${secretMpin} ${secretTotp} ${secretTotp} MOCK_PRIVATE_TOKEN`
+      ));
+
     const brkRes = await fetch(`${baseUrl}/brokers/connect`, {
       method: 'POST',
       headers: {
@@ -136,9 +146,13 @@ describe('Security Hardening Tests (Phase 6 & Regression 12, 20)', () => {
       }),
     });
     expect(brkRes.status).toBe(502);
+    expect(authMock).toHaveBeenCalledTimes(1);
     const errText = await brkRes.text();
     expect(errText).not.toContain(secretApiKey);
     expect(errText).not.toContain(secretMpin);
     expect(errText).not.toContain(secretTotp);
+    expect(errText).not.toContain('MOCK_PRIVATE_TOKEN');
+    expect(JSON.parse(errText).error.code).toBe('BROKER_AUTH_FAILED');
+
   });
 });

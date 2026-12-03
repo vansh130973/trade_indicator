@@ -8,7 +8,6 @@ import {
   DEFAULT_STRATEGY_SPEC,
   loadEnvConfig,
   TIMEFRAME_MS,
-  type Candle,
   type Timeframe,
 } from '@tradepulse/shared';
 import { evaluateStrategySeries } from '@tradepulse/strategy-engine';
@@ -89,65 +88,8 @@ export function startWorkers() {
     async (job: Job<ScanJobData>) => {
       const mode = job.data.mode ?? env.MARKET_DATA_MODE;
       if (mode === 'LIVE') {
-        // Query persisted live candles from MySQL rather than generating demo candles
-        const inst = await prisma.instrument.findFirst({
-          where: {
-            OR: [{ tradingSymbol: job.data.symbol }, { symbol: job.data.symbol }],
-          },
-          include: { exchange: true },
-        });
-        if (!inst) {
-          throw new Error(`Unknown live instrument: ${job.data.symbol}`);
-        }
-        const rows = await prisma.candle.findMany({
-          where: { instrumentId: inst.id, timeframe: job.data.timeframe, dataSource: 'LIVE', isConfirmed: true },
-          orderBy: { timestamp: 'desc' },
-          take: 200,
-        });
-        if (rows.length < 60) {
-          return { skipped: 'INSUFFICIENT_LIVE_CANDLES', count: rows.length };
-        }
-        const candles: Candle[] = rows.reverse().map((r) => ({
-          timestamp: r.timestamp.getTime(),
-          open: Number(r.open),
-          high: Number(r.high),
-          low: Number(r.low),
-          close: Number(r.close),
-          volume: Number(r.volume),
-          isConfirmed: r.isConfirmed,
-          dataSource: 'LIVE',
-        }));
-        const interval = TIMEFRAME_MS[job.data.timeframe];
-        const ageMs = Date.now() - (candles[candles.length - 1].timestamp + interval);
-        const isFresh = ageMs <= interval * 3;
-        const htf = resampleCandles(candles, DEFAULT_STRATEGY_SPEC.higherTimeframe, Date.now(), {
-          exchangeCode: inst.exchange.code,
-          timezone: inst.exchange.timezone,
-          sourceIntervalMs: interval,
-        });
-        const signals = evaluateStrategySeries({
-          instrument: {
-            symbol: inst.symbol,
-            tickSize: Number(inst.tickSize),
-            shortable: inst.shortable,
-            hasVolume: inst.hasVolume,
-            hasVwap: inst.hasVwap,
-            timezone: inst.exchange.timezone,
-          },
-          candles,
-          htfCandles: htf,
-          spec: { ...DEFAULT_STRATEGY_SPEC, chartTimeframe: job.data.timeframe },
-          isDataFresh: isFresh,
-          dataSource: 'LIVE',
-        });
-        const latest = signals[signals.length - 1];
-        await connection.set(
-          `tradepulse:scan:LIVE:${job.data.symbol}:${job.data.timeframe}`,
-          JSON.stringify(latest),
-          'EX',
-          300,
-        );
-        return { mode: 'LIVE', symbol: job.data.symbol, signalType: latest.signalType, score: latest.selectedScore };
+        await connection.del(`tradepulse:scan:LIVE:${job.data.symbol}:${job.data.timeframe}`);
+        return { skipped: 'LIVE_PREVIEW_ONLY' };
       }
 
       const candles = generateDemoCandles({

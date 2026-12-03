@@ -1,3 +1,4 @@
+/* global process:readonly, console:readonly */
 // Read-only diagnostic. Run from the repository root with node --env-file=.env.
 import { AngelOneSmartApiAdapter } from '@tradepulse/broker-adapters';
 import { auditIntradayCandleCoverage } from '@tradepulse/market-data';
@@ -36,7 +37,12 @@ try {
   if (!result.complete) process.exitCode = 2;
 } catch (error) {
   // Avoid exposing tokens or broker response bodies in diagnostic output.
-  console.error('Audit request failed:', error instanceof Error ? error.name : 'UnknownError');
+  console.error('Audit request failed:', JSON.stringify({
+    name: error instanceof Error ? error.name : 'UnknownError',
+    code: error.name === 'HistoricalRequestError' ? error.code : undefined,
+    httpStatus: error.name === 'HistoricalRequestError' ? error.httpStatus : undefined,
+    retryable: error.name === 'HistoricalRequestError' ? error.retryable : undefined
+  }, null, 2));
   process.exitCode = 1;
 } finally {
   await adapter.disconnect();

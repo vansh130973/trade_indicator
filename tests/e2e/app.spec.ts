@@ -6,8 +6,30 @@ test.describe('TradePulse X Browser E2E Smoke Suite', () => {
 
     // Should render login screen
     await expect(page.getByText('TradePulse X')).toBeVisible();
-    await page.getByPlaceholder('Enter administrator password').fill('ChangeMeStrong!2026');
+    const email = process.env.E2E_ADMIN_EMAIL;
+    const password = process.env.E2E_ADMIN_PASSWORD;
+
+    if (!email || !password) {
+      throw new Error('E2E staging credentials are required');
+    }
+
+    const emailInput = page.locator('input[type="email"]');
+    await expect(emailInput).toBeVisible();
+    await emailInput.fill(email);
+
+    await page.getByPlaceholder(
+      'Enter administrator password'
+    ).fill(password);
+
+    const loginResponse = page.waitForResponse(response =>
+      new URL(response.url()).pathname.endsWith('/auth/login') &&
+      response.request().method() === 'POST'
+    );
+
     await page.getByRole('button', { name: 'Sign In' }).click();
+
+    const response = await loginResponse;
+    expect(response.status()).toBe(200);
 
     // Dashboard loaded with DEMO MODE banner
     await expect(page.getByText('DEMO MODE')).toBeVisible({ timeout: 10_000 });

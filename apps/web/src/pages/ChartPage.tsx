@@ -62,6 +62,7 @@ export function ChartPage() {
         indicators: IndicatorApi[];
         signals: SignalApi[];
         latestEvaluation: SignalApi | null;
+        qualityReason?: string | null;
       }>(`/market/candles?symbol=${encodeURIComponent(selectedSymbol)}&timeframe=${selectedTimeframe}`),
   });
 
@@ -238,6 +239,7 @@ export function ChartPage() {
           </div>
 
           <Card title="Signal & MTF Explanation">
+            {chartQuery.data?.dataSource === 'LIVE' && <p className="mb-2 text-xs text-amber-500">Read-only snapshot. Not an active trade alert.</p>}
             {latest ? (
               <div className="space-y-3 text-xs">
                 <div className="flex items-center justify-between">
@@ -278,7 +280,7 @@ export function ChartPage() {
                 </div>
               </div>
             ) : (
-              <p className="text-xs text-slate-500">No signal evaluation available.</p>
+              <p className="text-xs text-slate-500">{chartQuery.data?.qualityReason ? `WAIT: ${chartQuery.data.qualityReason.replace(/_/g, ' ')}` : 'No signal evaluation available.'}</p>
             )}
           </Card>
         </div>

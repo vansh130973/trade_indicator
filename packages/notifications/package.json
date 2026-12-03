@@ -18,9 +18,9 @@
   },
   "dependencies": {
     "@tradepulse/shared": "*",
-    "nodemailer": "^6.9.16"
+    "nodemailer": "10.6.3"
   },
   "devDependencies": {
-    "@types/nodemailer": "^6.4.17"
+    "@types/nodemailer": "8.0.2"
   }
 }

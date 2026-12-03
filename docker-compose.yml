@@ -70,6 +70,7 @@ services:
       - path: .env
         required: false
     environment:
+      DATABASE_URL: mysql://${MYSQL_USER:-tradepulse}:${MYSQL_PASSWORD:-tradepulse_dev_password}@mysql:3306/${MYSQL_DATABASE:-tradepulse_x}
       REDIS_URL: redis://redis:6379
     depends_on:
       redis:

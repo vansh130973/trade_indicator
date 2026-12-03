@@ -3,18 +3,20 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, Search } from 'lucide-react';
 import { Card, EmptyState, ScorePill, SignalBadge, SkeletonCard } from '../components/SignalBadge';
 import { apiFetch } from '../lib/api';
+import { ScannerQualityLabel, ScannerQualitySummary, useScannerClock } from '../components/ScannerQuality';
+import { scannerDisplayRows } from '../lib/scanner-quality';
 
 interface ScannerRow {
   id: string;
   symbol: string;
   tradingSymbol: string;
-  price: number;
-  changePct: number;
+  price: number | null;
+  changePct: number | null;
   signalType: string;
   displayLabel: string;
   score: number;
   marketCondition: string;
-  entryPrice: number;
+  entryPrice: number | null;
   stopLoss: number | null;
   target1: number | null;
   target2: number | null;
@@ -26,6 +28,8 @@ interface ScannerRow {
   dataAgeMs: number;
   dataSource: string;
   strategyVersion: string;
+  explanation?: string;
+  previewExpiresAt?: number;
 }
 
 export function ScannerPage() {
@@ -38,6 +42,7 @@ export function ScannerPage() {
   const scannerQuery = useQuery({
     queryKey: ['scanner-list'],
     queryFn: () => apiFetch<{ results: ScannerRow[]; mode: string }>('/scanner'),
+    refetchInterval: 15_000,
   });
 
   const runMutation = useMutation({
@@ -51,7 +56,10 @@ export function ScannerPage() {
     },
   });
 
-  const rows = (scannerQuery.data?.results ?? []).filter((r) => {
+  const now = useScannerClock();
+  const displayRows = scannerDisplayRows(scannerQuery.data?.results ?? [], scannerQuery.data?.mode,
+    now, scannerQuery.dataUpdatedAt, scannerQuery.isError || runMutation.isError || runMutation.isPending);
+  const rows = displayRows.filter((r) => {
     if (search && !r.symbol.toLowerCase().includes(search.toLowerCase())) return false;
     if (signalFilter !== 'ALL' && r.displayLabel !== signalFilter) return false;
     if (r.score < minScore) return false;
@@ -74,6 +82,8 @@ export function ScannerPage() {
           </button>
         }
       >
+        <ScannerQualitySummary rows={displayRows} mode={scannerQuery.data?.mode}
+          unavailable={scannerQuery.isError || runMutation.isError || runMutation.isPending} />
         <div className="mb-4 flex flex-wrap items-center gap-3 text-xs">
           <div className="relative flex-1 min-w-[200px]">
             <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
@@ -133,7 +143,7 @@ export function ScannerPage() {
           </div>
         )}
 
-        {scannerQuery.isLoading ? (
+        {scannerQuery.isLoading || runMutation.isPending ? (
           <SkeletonCard rows={6} />
         ) : rows.length === 0 ? (
           <EmptyState title="No matching scanner setups" subtitle="Adjust filters or trigger a fresh scan." />
@@ -158,10 +168,9 @@ export function ScannerPage() {
                 {rows.map((r) => (
                   <tr key={r.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="py-2.5 pr-3 font-semibold">{r.symbol}</td>
-                    <td className="py-2.5 pr-3 font-mono">₹{r.price.toFixed(2)}</td>
-                    <td className={`py-2.5 pr-3 font-mono ${r.changePct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {r.changePct >= 0 ? '+' : ''}
-                      {r.changePct}%
+                    <td className="py-2.5 pr-3 font-mono">{r.price === null ? 'N/A' : `₹${r.price.toFixed(2)}`}</td>
+                    <td className={`py-2.5 pr-3 font-mono ${(r.changePct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {r.changePct === null ? 'N/A' : `${r.changePct >= 0 ? '+' : ''}${r.changePct}%`}
                     </td>
                     <td className="py-2.5 pr-3">
                       <SignalBadge label={r.displayLabel} signalType={r.signalType} />
@@ -169,9 +178,9 @@ export function ScannerPage() {
                     <td className="py-2.5 pr-3">
                       <ScorePill score={r.score} />
                     </td>
-                    <td className="py-2.5 pr-3">{r.marketCondition.replace(/_/g, ' ')}</td>
+                    <td className="py-2.5 pr-3" title={r.explanation}>{r.displayLabel === 'WAIT' && !r.isDataFresh ? r.explanation?.replace(/_/g, ' ') : r.marketCondition.replace(/_/g, ' ')}</td>
                     <td className="py-2.5 pr-3 font-mono">
-                      ₹{r.entryPrice.toFixed(1)} / {r.stopLoss ? `₹${r.stopLoss.toFixed(1)}` : '—'}
+                      {r.entryPrice === null ? 'N/A' : `₹${r.entryPrice.toFixed(1)}`} / {r.stopLoss ? `₹${r.stopLoss.toFixed(1)}` : '—'}
                     </td>
                     <td className="py-2.5 pr-3 font-mono text-emerald-400">
                       {r.target1 ? `${r.target1.toFixed(0)} / ${r.target2?.toFixed(0)} / ${r.target3?.toFixed(0)}` : '—'}
@@ -182,8 +191,9 @@ export function ScannerPage() {
                           r.isDataFresh ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'
                         }`}
                       >
-                        {r.isDataFresh ? 'FRESH' : 'STALE'}
+                        {r.isDataFresh ? (r.dataSource === 'LIVE' ? 'AUDITED' : 'DEMO') : 'BLOCKED'}
                       </span>
+                      <div className="mt-1"><ScannerQualityLabel row={r} /></div>
                     </td>
                     <td className="py-2.5 font-mono text-[11px] text-slate-400">{r.dataSource}</td>
                   </tr>

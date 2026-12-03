@@ -2,6 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { Card, EmptyState, ScorePill, SignalBadge, SkeletonCard } from '../components/SignalBadge';
 import { apiFetch } from '../lib/api';
+import { ScannerQualityLabel, ScannerQualitySummary, useScannerClock } from '../components/ScannerQuality';
+import { scannerDisplayRows } from '../lib/scanner-quality';
 import { useAppStore } from '../store/useAppStore';
 
 interface QuoteItem {
@@ -17,17 +19,24 @@ interface ScannerRow {
   id: string;
   symbol: string;
   tradingSymbol: string;
-  price: number;
-  changePct: number;
+  price: number | null;
+  changePct: number | null;
   signalType: string;
   displayLabel: string;
   score: number;
   marketCondition: string;
-  entryPrice: number;
+  entryPrice: number | null;
   stopLoss: number | null;
+  target1: number | null;
   target2: number | null;
+  target3: number | null;
   riskRewardRatio: number | null;
   timeframe: string;
+  dataSource: string;
+  isDataFresh: boolean;
+  dataAgeMs: number;
+  previewExpiresAt?: number;
+  explanation?: string;
 }
 
 export function DashboardPage() {
@@ -60,9 +69,12 @@ export function DashboardPage() {
     queryKey: ['broker-status-overview'],
     queryFn: () =>
       apiFetch<{ mode: string; angelOneHealth: { connected: boolean; wsConnected: boolean } }>('/brokers/status'),
+    refetchInterval: 15_000,
   });
 
-  const scanRows = scannerQuery.data?.results ?? [];
+  const now = useScannerClock();
+  const scanRows = scannerDisplayRows(scannerQuery.data?.results ?? [], scannerQuery.data?.mode,
+    now, scannerQuery.dataUpdatedAt, scannerQuery.isError);
   const bullishCount = scanRows.filter((r) => r.displayLabel === 'BUY' || r.marketCondition === 'BULLISH_TREND').length;
   const bearishCount = scanRows.filter((r) => r.displayLabel === 'SELL' || r.marketCondition === 'BEARISH_TREND').length;
 
@@ -120,12 +132,12 @@ export function DashboardPage() {
           <div className="space-y-2 text-xs">
             <div className="flex justify-between">
               <span className="text-slate-500">Feed Mode</span>
-              <span className="font-semibold">{brokerQuery.data?.mode ?? 'DEMO'}</span>
+              <span className="font-semibold">{brokerQuery.isError ? 'Unavailable' : brokerQuery.data?.mode ?? 'Unknown'}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-500">Angel One SmartAPI</span>
-              <span className={brokerQuery.data?.angelOneHealth.connected ? 'text-emerald-400' : 'text-amber-400'}>
-                {brokerQuery.data?.angelOneHealth.connected ? 'Connected (Read-Only)' : 'Standby / Not Connected'}
+              <span className={!brokerQuery.isError && brokerQuery.data?.angelOneHealth.connected ? 'text-emerald-400' : 'text-amber-400'}>
+                {!brokerQuery.isError && brokerQuery.data?.angelOneHealth.connected ? 'Connected (Read-Only)' : 'Standby / Not Connected'}
               </span>
             </div>
             <div className="flex justify-between">
@@ -159,6 +171,7 @@ export function DashboardPage() {
           </Link>
         }
       >
+        <ScannerQualitySummary rows={scanRows} mode={scannerQuery.data?.mode} unavailable={scannerQuery.isError} />
         {scannerQuery.isLoading ? (
           <SkeletonCard rows={5} />
         ) : scanRows.length === 0 ? (
@@ -182,14 +195,14 @@ export function DashboardPage() {
                 {scanRows.slice(0, 8).map((row) => (
                   <tr key={row.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="py-2.5 pr-3 font-semibold">{row.symbol}</td>
-                    <td className="py-2.5 pr-3 font-mono">₹{row.price.toFixed(2)}</td>
+                    <td className="py-2.5 pr-3 font-mono">{row.price === null ? 'N/A' : `₹${row.price.toFixed(2)}`}</td>
                     <td className="py-2.5 pr-3">
                       <SignalBadge label={row.displayLabel} signalType={row.signalType} />
                     </td>
                     <td className="py-2.5 pr-3">
                       <ScorePill score={row.score} />
                     </td>
-                    <td className="py-2.5 pr-3 text-slate-400">{row.marketCondition.replace(/_/g, ' ')}</td>
+                    <td className="py-2.5 pr-3 text-slate-400">{row.marketCondition.replace(/_/g, ' ')}<div className="mt-1"><ScannerQualityLabel row={row} /></div></td>
                     <td className="py-2.5 pr-3 font-mono">{row.stopLoss ? `₹${row.stopLoss.toFixed(2)}` : '—'}</td>
                     <td className="py-2.5 pr-3 font-mono">{row.target2 ? `₹${row.target2.toFixed(2)}` : '—'}</td>
                     <td className="py-2.5">

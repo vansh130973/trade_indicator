@@ -1,10 +1,5 @@
 import type { AngelOneSmartApiAdapter, LiveQuote } from '@tradepulse/broker-adapters';
 import {
-  checkExchangeSession,
-  detectMissingCandleGaps,
-  resampleCandles,
-} from '@tradepulse/market-data';
-import {
   createLogger,
   floorTimestampToTimeframe,
   TIMEFRAME_MS,
@@ -12,7 +7,6 @@ import {
   type InstrumentSpec,
   type Timeframe,
 } from '@tradepulse/shared';
-import { IncrementalSignalEngine } from '@tradepulse/strategy-engine';
 import type { PlatformRepository } from '../repositories/types.js';
 
 interface ActiveBucket {
@@ -241,7 +235,6 @@ export function checkCandleDataFreshness(
 export class LiveMarketPipeline {
   private readonly logger = createLogger('live-market-pipeline');
   private readonly aggregator = new LiveCandleAggregator();
-  private readonly engines = new Map<string, IncrementalSignalEngine>();
   private sweepTimer: NodeJS.Timeout | null = null;
   private refreshTimer: NodeJS.Timeout | null = null;
   private latestQuotes = new Map<string, LiveQuote>();
@@ -249,7 +242,7 @@ export class LiveMarketPipeline {
   constructor(
     private readonly repo: PlatformRepository,
     private readonly emitEvent?: (event: string, payload: unknown) => void,
-    private readonly onConfirmedSignal?: (instrument: InstrumentSpec, signalId: string) => Promise<void>,
+    _onConfirmedSignal?: (instrument: InstrumentSpec, signalId: string) => Promise<void>,
   ) {}
 
   getAggregator(): LiveCandleAggregator {
@@ -299,7 +292,7 @@ export class LiveMarketPipeline {
           this.emitEvent?.('market:quote', normalized);
         }
         if (confirmedCandle) {
-          void this.processConfirmedLiveCandle(inst, timeframe, confirmedCandle, adapter);
+          void this.processConfirmedLiveCandle(inst, timeframe, confirmedCandle);
         }
 
         if (rejectedReason !== 'DUPLICATE_TICK') {
@@ -328,7 +321,7 @@ export class LiveMarketPipeline {
       for (const item of closed) {
         const inst = instruments.find((i) => i.tradingSymbol === item.symbolKey);
         if (inst) {
-          void this.processConfirmedLiveCandle(inst, timeframe, item.candle, adapter);
+          void this.processConfirmedLiveCandle(inst, timeframe, item.candle);
         }
       }
     }, 5000);
@@ -350,110 +343,11 @@ export class LiveMarketPipeline {
     }, 6 * 3600_000);
   }
 
-  private async processConfirmedLiveCandle(
-    inst: InstrumentSpec,
-    timeframe: Timeframe,
-    candle: Candle,
-    adapter: AngelOneSmartApiAdapter,
-  ): Promise<void> {
-    try {
-      await this.repo.upsertCandles(inst.id, timeframe, [candle]);
-      this.emitEvent?.('market:candle', { symbol: inst.tradingSymbol, timeframe, candle });
-
-      const fromMs = candle.timestamp - 200 * TIMEFRAME_MS[timeframe];
-      let history = await this.repo.getHistoricalCandlesFromDb({
-        instrumentId: inst.id,
-        timeframe,
-        fromUtcMs: fromMs,
-        toUtcMs: candle.timestamp,
-      });
-
-      const gaps = detectMissingCandleGaps(history, timeframe);
-      if (gaps.length > 0 && inst.instrumentToken) {
-        const backfilled = await adapter.getHistoricalCandles({
-          exchange: inst.exchangeCode,
-          symbolToken: inst.instrumentToken,
-          tradingSymbol: inst.tradingSymbol,
-          timeframe,
-          fromUtcMs: gaps[0].expectedTimestamp - TIMEFRAME_MS[timeframe],
-          toUtcMs: candle.timestamp,
-        });
-        await this.repo.upsertCandles(inst.id, timeframe, backfilled);
-        history = await this.repo.getHistoricalCandlesFromDb({
-          instrumentId: inst.id,
-          timeframe,
-          fromUtcMs: fromMs,
-          toUtcMs: candle.timestamp,
-        });
-      }
-
-      const remainingGaps = detectMissingCandleGaps(history, timeframe);
-      const strategies = await this.repo.listStrategies();
-      const activeStrat = strategies[0];
-      if (!activeStrat) return;
-
-      const holidays = await this.repo.getExchangeHolidays(inst.exchangeCode);
-      const session = checkExchangeSession(candle.timestamp, inst.exchangeCode, holidays);
-      const isFresh = checkCandleDataFreshness(history, timeframe);
-
-      if (remainingGaps.length > 0 || !isFresh) {
-        this.logger.warn(
-          { symbol: inst.tradingSymbol, remainingGaps: remainingGaps.length, isFresh },
-          'Skipping live signal evaluation due to unrecovered candle gaps or stale candle stream',
-        );
-        this.emitEvent?.('market:data-degraded', {
-          symbol: inst.tradingSymbol,
-          timeframe,
-          missingGaps: remainingGaps.length,
-          isFresh,
-        });
-        return;
-      }
-
-      const spec = { ...activeStrat.spec, chartTimeframe: timeframe };
-      const htfCandles = resampleCandles(history, spec.higherTimeframe, candle.timestamp + TIMEFRAME_MS[timeframe], {
-        exchangeCode: inst.exchangeCode,
-        timezone: inst.timezone,
-        sourceIntervalMs: TIMEFRAME_MS[timeframe],
-        holidays,
-      });
-
-      let engine = this.engines.get(`${inst.id}:${timeframe}`);
-      if (!engine) {
-        engine = new IncrementalSignalEngine(inst, spec);
-        for (let i = 0; i < history.length - 1; i++) {
-          engine.update(history[i], { htfCandles, calendar: { exchangeCode: inst.exchangeCode, timezone: inst.timezone, holidays }, isMarketOpen: true, isDataFresh: true, dataSource: 'LIVE' });
-        }
-        this.engines.set(`${inst.id}:${timeframe}`, engine);
-      }
-
-      const evaluated = engine.update(candle, {
-        htfCandles,
-        calendar: { exchangeCode: inst.exchangeCode, timezone: inst.timezone, holidays },
-        isMarketOpen: session.isOpen,
-        isDataFresh: isFresh,
-        dataSource: 'LIVE',
-      });
-
-      if (
-        evaluated.signalType === 'LONG_ENTRY' ||
-        evaluated.signalType === 'SHORT_ENTRY' ||
-        evaluated.signalType === 'LONG_EXIT' ||
-        evaluated.signalType === 'SHORT_EXIT'
-      ) {
-        const saved = await this.repo.persistSignal(inst, activeStrat.versionId, evaluated);
-        if (saved) {
-          const evName =
-            evaluated.signalType === 'LONG_EXIT' || evaluated.signalType === 'SHORT_EXIT'
-              ? 'signal:exit'
-              : 'signal:new';
-          this.emitEvent?.(evName, saved);
-          await this.onConfirmedSignal?.(inst, saved.id);
-        }
-      }
-    } catch (err) {
-      this.logger.error({ symbol: inst.tradingSymbol, err: (err as Error).message }, 'Live candle processing failed');
-    }
+  private async processConfirmedLiveCandle(inst: InstrumentSpec, timeframe: Timeframe, candle: Candle): Promise<void> {
+    // Aggregated WS buckets are not authoritative: the first tick can arrive mid-bucket,
+    // and reconnects can leave unknown gaps. Hold persistence and automated signals until reconciliation.
+    this.emitEvent?.('market:data-degraded', { symbol: inst.tradingSymbol, timeframe,
+      reason: 'WS_CANDLE_RECONCILIATION_PENDING', candleTimestamp: candle.timestamp, isFresh: false });
   }
 
   stop(): void {

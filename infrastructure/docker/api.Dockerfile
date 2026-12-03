@@ -1,4 +1,4 @@
-FROM node:22-alpine AS builder
+FROM node:24-alpine AS builder
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY apps/api/package.json ./apps/api/package.json
@@ -19,7 +19,7 @@ COPY database/ ./database/
 COPY apps/api/ ./apps/api/
 RUN DATABASE_URL="mysql://localhost:3306/tradepulse_x" npm run db:generate && npm run build:packages && npm --workspace=@tradepulse/api run build
 
-FROM node:22-alpine AS runner
+FROM node:24-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=builder /app/package.json ./
