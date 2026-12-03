@@ -1,0 +1,422 @@
+//@version=6
+// ============================================================================
+// TradePulse X – Universal Smart BUY & SELL Indicator (Pine Script v6)
+// Version: v1.0.0
+// Purpose: Personal quantitative research & manual trading signal alerts only.
+// Non-Repainting: Uses barstate.isconfirmed and confirmed HTF [1] values
+//                 with barmerge.lookahead_off.
+// Disclaimer: Confirmation scores are technical indicator confluence scores,
+//             NOT probabilities of profit. No profits are guaranteed.
+// ============================================================================
+
+indicator(
+     title = "TradePulse X – Universal Smart BUY & SELL Indicator v1.0",
+     shorttitle = "TradePulse X",
+     overlay = true,
+     max_lines_count = 500,
+     max_labels_count = 500,
+     max_boxes_count = 100
+ )
+
+// ============================================================================
+// 1. INPUTS & CONFIGURATION
+// ============================================================================
+string grpMode = "1. Trading Mode & Multi-Timeframe"
+string tradingMode = input.string("Intraday", "Trading Mode", options = ["Scalping", "Intraday", "Swing", "Positional"], group = grpMode)
+bool useCustomHtf = input.bool(false, "Override Default Higher Timeframe", group = grpMode)
+string customHtf = input.timeframe("15", "Custom Higher Timeframe", group = grpMode)
+bool requireHtfAlign = input.bool(true, "Require Confirmed HTF Alignment", group = grpMode)
+
+string grpInd = "2. Indicator Parameters"
+int emaFastLen = input.int(9, "EMA Fast", minval = 2, group = grpInd)
+int emaMidLen = input.int(21, "EMA Mid", minval = 3, group = grpInd)
+int emaSlowLen = input.int(50, "EMA Slow", minval = 5, group = grpInd)
+int emaTrendLen = input.int(200, "EMA Trend", minval = 20, group = grpInd)
+int rsiLen = input.int(14, "RSI Length", minval = 2, group = grpInd)
+float rsiBullMin = input.float(55.0, "RSI Bullish Min", minval = 40.0, maxval = 70.0, group = grpInd)
+float rsiBullMax = input.float(70.0, "RSI Bullish Max", minval = 55.0, maxval = 85.0, group = grpInd)
+float rsiBearMin = input.float(30.0, "RSI Bearish Min", minval = 15.0, maxval = 45.0, group = grpInd)
+float rsiBearMax = input.float(45.0, "RSI Bearish Max", minval = 30.0, maxval = 60.0, group = grpInd)
+int macdFast = input.int(12, "MACD Fast", minval = 2, group = grpInd)
+int macdSlow = input.int(26, "MACD Slow", minval = 5, group = grpInd)
+int macdSig = input.int(9, "MACD Signal", minval = 2, group = grpInd)
+int stAtrLen = input.int(10, "Supertrend ATR Length", minval = 2, group = grpInd)
+float stFactor = input.float(3.0, "Supertrend Multiplier", minval = 0.5, step = 0.1, group = grpInd)
+int adxLen = input.int(14, "ADX Length", minval = 2, group = grpInd)
+float adxMin = input.float(18.0, "Minimum ADX Trend Strength", minval = 5.0, group = grpInd)
+int atrLen = input.int(14, "ATR Length", minval = 2, group = grpInd)
+int volMaLen = input.int(20, "Volume MA Length", minval = 5, group = grpInd)
+float relVolMin = input.float(1.1, "Min Relative Volume", minval = 0.5, step = 0.1, group = grpInd)
+int pivotLeft = input.int(5, "S/R Pivot Left Bars", minval = 2, group = grpInd)
+int pivotRight = input.int(5, "S/R Pivot Right Bars", minval = 2, group = grpInd)
+
+string grpScore = "3. Scoring & Mandatory Filters"
+int minScoreThreshold = input.int(70, "Min Confirmation Score (0-100)", minval = 40, maxval = 95, group = grpScore)
+int minScoreSeparation = input.int(20, "Min Bull/Bear Score Separation", minval = 5, maxval = 50, group = grpScore)
+bool useVwapFilter = input.bool(true, "Use Session VWAP (when volume available)", group = grpScore)
+bool useVolumeFilter = input.bool(true, "Use Relative Volume Confirmation", group = grpScore)
+bool useSessionFilter = input.bool(false, "Restrict Trading Session", group = grpScore)
+string sessionWindow = input.session("0925-1515", "Allowed Session (Exchange TZ)", group = grpScore)
+bool allowShortSignals = input.bool(true, "Enable SELL (Short) Signals", group = grpScore)
+
+string grpRisk = "4. Risk Management & Levels"
+string slMethod = input.string("ATR", "Stop-Loss Method", options = ["ATR", "Swing", "Percentage"], group = grpRisk)
+float atrSlMult = input.float(1.5, "ATR Stop Multiplier", minval = 0.5, step = 0.1, group = grpRisk)
+float pctSl = input.float(1.0, "Percentage Stop (%)", minval = 0.1, step = 0.1, group = grpRisk)
+float minRR = input.float(1.5, "Minimum Risk-Reward Ratio", minval = 1.0, step = 0.1, group = grpRisk)
+int levelExtendBars = input.int(18, "Trade Level Line Extension (Bars)", minval = 5, maxval = 60, group = grpRisk)
+
+string grpVis = "5. Visuals, Theme & Webhook"
+bool showEmas = input.bool(true, "Show EMA 9/21/50/200", group = grpVis)
+bool showSupertrend = input.bool(true, "Show Supertrend", group = grpVis)
+bool showVwap = input.bool(true, "Show VWAP", group = grpVis)
+bool showSR = input.bool(true, "Show Confirmed Support & Resistance", group = grpVis)
+bool showTradeLevels = input.bool(true, "Show Entry / SL / T1-T3 Lines", group = grpVis)
+bool showDashboard = input.bool(true, "Show Confirmation Dashboard", group = grpVis)
+bool compactMobile = input.bool(false, "Compact Mobile Table Layout", group = grpVis)
+string themeMode = input.string("Dark", "Chart Theme", options = ["Dark", "Light"], group = grpVis)
+string webhookSecret = input.string("", "Webhook Shared Secret (Optional)", group = grpVis)
+string strategyVersion = "v1.4.0"
+
+// ============================================================================
+// 2. HIGHER TIMEFRAME RESOLUTION
+// ============================================================================
+string defaultHtf = switch tradingMode
+    "Scalping" => "5"
+    "Intraday" => "15"
+    "Swing" => "240"
+    "Positional" => "W"
+    => "15"
+
+string resolvedHtf = useCustomHtf ? customHtf : defaultHtf
+bool validHtf = timeframe.in_seconds(resolvedHtf) > timeframe.in_seconds(timeframe.period)
+
+// ============================================================================
+// 3. CORE INDICATOR CALCULATIONS (CHART TIMEFRAME)
+// ============================================================================
+float ema9 = ta.ema(close, emaFastLen)
+float ema21 = ta.ema(close, emaMidLen)
+float ema50 = ta.ema(close, emaSlowLen)
+float ema200 = ta.ema(close, emaTrendLen)
+float rsi14 = ta.rsi(close, rsiLen)
+[macdLine, macdSignal, macdHist] = ta.macd(close, macdFast, macdSlow, macdSig)
+[stVal, stDir] = ta.supertrend(stFactor, stAtrLen) // stDir < 0 => Bullish, stDir > 0 => Bearish
+float atr14 = ta.atr(atrLen)
+[diPlus, diMinus, adx14] = ta.dmi(adxLen, adxLen)
+
+bool hasVolumeData = not na(volume) and volume > 0
+float vwapVal = hasVolumeData ? ta.vwap(hlc3) : na
+float volMa = ta.sma(nz(volume, 0.0), volMaLen)
+float relVol = hasVolumeData and volMa > 0 ? volume / volMa : 1.0
+
+// Confirmed Swing High / Low Support & Resistance (non-repainting: known only after pivotRight bars)
+float pivHigh = ta.pivothigh(high, pivotLeft, pivotRight)
+float pivLow = ta.pivotlow(low, pivotLeft, pivotRight)
+
+var float lastResistance = na
+var float lastSupport = na
+if not na(pivHigh) and barstate.isconfirmed
+    lastResistance := pivHigh
+if not na(pivLow) and barstate.isconfirmed
+    lastSupport := pivLow
+
+// ============================================================================
+// 4. SAFE HIGHER TIMEFRAME CONFIRMATION (NON-REPAINTING)
+//    Official confirmed-HTF pattern: offset [1] inside expression paired with
+//    lookahead = barmerge.lookahead_on so historical and realtime bars align
+//    at the exact close of each prior completed HTF candle without future leak.
+//    WARNING: NEVER enable lookahead_on without explicit [1] offset!
+// ============================================================================
+f_htfSnapshot() =>
+    float e9 = ta.ema(close, emaFastLen)
+    float e21 = ta.ema(close, emaMidLen)
+    float e50 = ta.ema(close, emaSlowLen)
+    [_, sDir] = ta.supertrend(stFactor, stAtrLen)
+    [close[1], e9[1], e21[1], e50[1], sDir[1]]
+
+[htfClose, htfEma9, htfEma21, htfEma50, htfStDir] = request.security(
+     syminfo.tickerid,
+     resolvedHtf,
+     f_htfSnapshot(),
+     gaps = barmerge.gaps_off,
+     lookahead = barmerge.lookahead_on
+ )
+
+bool htfBullishTrend = validHtf and not na(htfEma9) and not na(htfEma21) and htfEma9 > htfEma21 and htfClose > htfEma50 and htfStDir < 0
+bool htfBearishTrend = validHtf and not na(htfEma9) and not na(htfEma21) and htfEma9 < htfEma21 and htfClose < htfEma50 and htfStDir > 0
+
+// ============================================================================
+// 5. MARKET CONDITION CLASSIFICATION & SAFETY FILTERS
+// ============================================================================
+bool enoughBars = bar_index >= math.max(emaSlowLen, 50)
+bool inSession = not useSessionFilter or not na(time(timeframe.period, sessionWindow))
+float atrPct = close > 0 ? (atr14 / close) * 100.0 : 0.0
+bool excessiveVol = atrPct > 4.0
+bool lowVol = atrPct < 0.05
+bool lowLiquidity = hasVolumeData and not na(relVol) and relVol < 0.35
+bool weakTrend = na(adx14) or adx14 < adxMin
+
+string marketCondition = not enoughBars ? "Insufficient Data" :
+     not inSession ? "Session Restricted" :
+     lowLiquidity ? "Insufficient Liquidity" :
+     excessiveVol ? "High Volatility" :
+     lowVol ? "Low Volatility" :
+     weakTrend ? "Sideways / Low ADX" :
+     (ema9 > ema21 and stDir < 0) ? "Bullish Trend" :
+     (ema9 < ema21 and stDir > 0) ? "Bearish Trend" :
+     "Consolidation"
+
+// ============================================================================
+// 6. WEIGHTED CONFIRMATION SCORING ENGINE (0 - 100)
+//    Weights: EMA(20) + RSI(10) + MACD(10) + Supertrend(15) + VWAP(10) +
+//             Volume(10) + S/R(15) + HTF(10) = 100
+// ============================================================================
+// 6.1 EMA Trend (20 pts)
+bool emaBullFull = ema9 > ema21 and ema21 > ema50 and (na(ema200) or close > ema200)
+bool emaBullPartial = ema9 > ema21 and close > ema21
+int bullEmaPts = emaBullFull ? 20 : emaBullPartial ? 12 : 0
+
+bool emaBearFull = ema9 < ema21 and ema21 < ema50 and (na(ema200) or close < ema200)
+bool emaBearPartial = ema9 < ema21 and close < ema21
+int bearEmaPts = emaBearFull ? 20 : emaBearPartial ? 12 : 0
+
+// 6.2 RSI Momentum (10 pts)
+int bullRsiPts = (rsi14 >= rsiBullMin and rsi14 <= rsiBullMax) ? 10 : (rsi14 > 50 and rsi14 < 75) ? 5 : 0
+int bearRsiPts = (rsi14 >= rsiBearMin and rsi14 <= rsiBearMax) ? 10 : (rsi14 < 50 and rsi14 > 25) ? 5 : 0
+
+// 6.3 MACD Confirmation (10 pts)
+int bullMacdPts = (macdLine > macdSignal and macdHist > 0) ? 10 : (macdLine > macdSignal) ? 5 : 0
+int bearMacdPts = (macdLine < macdSignal and macdHist < 0) ? 10 : (macdLine < macdSignal) ? 5 : 0
+
+// 6.4 Supertrend (15 pts)
+int bullStPts = stDir < 0 ? 15 : 0
+int bearStPts = stDir > 0 ? 15 : 0
+
+// 6.5 Session VWAP (10 pts - neutral/proportional when unavailable)
+int bullVwapPts = (not useVwapFilter or not hasVolumeData or na(vwapVal)) ? 5 : (close > vwapVal ? 10 : 0)
+int bearVwapPts = (not useVwapFilter or not hasVolumeData or na(vwapVal)) ? 5 : (close < vwapVal ? 10 : 0)
+
+// 6.6 Relative Volume Confirmation (10 pts)
+int bullVolPts = (not useVolumeFilter or not hasVolumeData) ? 5 : (relVol >= relVolMin and close >= open ? 10 : relVol >= 0.9 ? 4 : 0)
+int bearVolPts = (not useVolumeFilter or not hasVolumeData) ? 5 : (relVol >= relVolMin and close <= open ? 10 : relVol >= 0.9 ? 4 : 0)
+
+// 6.7 Support & Resistance Clearance / Structure (15 pts)
+float distToRes = not na(lastResistance) and lastResistance > close ? (lastResistance - close) : atr14 * 4.0
+float distToSup = not na(lastSupport) and lastSupport < close ? (close - lastSupport) : atr14 * 4.0
+bool resClearance = distToRes >= atr14 * 1.5
+bool supClearance = distToSup >= atr14 * 1.5
+int bullSrPts = resClearance and (na(lastSupport) or close > lastSupport) ? 15 : 5
+int bearSrPts = supClearance and (na(lastResistance) or close < lastResistance) ? 15 : 5
+
+// 6.8 Higher Timeframe Alignment (10 pts)
+int bullHtfPts = htfBullishTrend ? 10 : 0
+int bearHtfPts = htfBearishTrend ? 10 : 0
+
+int bullishScore = bullEmaPts + bullRsiPts + bullMacdPts + bullStPts + bullVwapPts + bullVolPts + bullSrPts + bullHtfPts
+int bearishScore = bearEmaPts + bearRsiPts + bearMacdPts + bearStPts + bearVwapPts + bearVolPts + bearSrPts + bearHtfPts
+
+// ============================================================================
+// 7. RISK MANAGEMENT LEVELS (ENTRY, STOP-LOSS, 1R/2R/3R TARGETS)
+// ============================================================================
+float bullSlDist = slMethod == "ATR" ? atr14 * atrSlMult :
+     slMethod == "Swing" and not na(lastSupport) and lastSupport < close ? math.max(close - lastSupport, atr14 * 0.5) :
+     close * (pctSl / 100.0)
+float bearSlDist = slMethod == "ATR" ? atr14 * atrSlMult :
+     slMethod == "Swing" and not na(lastResistance) and lastResistance > close ? math.max(lastResistance - close, atr14 * 0.5) :
+     close * (pctSl / 100.0)
+
+float bullEntry = close
+float bullSL = bullEntry - bullSlDist
+float bullT1 = bullEntry + bullSlDist * 1.0
+float bullT2 = bullEntry + bullSlDist * 2.0
+float bullT3 = bullEntry + bullSlDist * 3.0
+float bullRR = bullSlDist > 0 ? (bullT2 - bullEntry) / bullSlDist : 0.0
+
+float bearEntry = close
+float bearSL = bearEntry + bearSlDist
+float bearT1 = bearEntry - bearSlDist * 1.0
+float bearT2 = bearEntry - bearSlDist * 2.0
+float bearT3 = bearEntry - bearSlDist * 3.0
+float bearRR = bearSlDist > 0 ? (bearEntry - bearT2) / bearSlDist : 0.0
+
+// ============================================================================
+// 8. CONFIRMED SIGNAL STATE MACHINE (NO DUPLICATE SIGNALS, NO REPAINTING)
+//    activeDir: 0 = Flat, 1 = Long Active, -1 = Short Active
+// ============================================================================
+var int activeDir = 0
+var float activeEntry = na
+var float activeSL = na
+var float activeT1 = na
+var float activeT2 = na
+var float activeT3 = na
+
+bool safetyPass = validHtf and enoughBars and inSession and not lowLiquidity and not excessiveVol and not lowVol and not weakTrend
+bool bullMandPass = safetyPass and (not requireHtfAlign or htfBullishTrend) and bullRR >= minRR and resClearance
+bool bearMandPass = safetyPass and allowShortSignals and (not requireHtfAlign or htfBearishTrend) and bearRR >= minRR and supClearance
+
+bool rawBuyCond = barstate.isconfirmed and bullMandPass and bullishScore >= minScoreThreshold and (bullishScore - bearishScore) >= minScoreSeparation
+bool rawSellCond = barstate.isconfirmed and bearMandPass and bearishScore >= minScoreThreshold and (bearishScore - bullishScore) >= minScoreSeparation
+
+bool longExitCond = barstate.isconfirmed and activeDir == 1 and (stDir > 0 or close <= nz(activeSL, low - 1) or ema9 < ema21 or bullishScore < 45)
+bool shortExitCond = barstate.isconfirmed and activeDir == -1 and (stDir < 0 or close >= nz(activeSL, high + 1) or ema9 > ema21 or bearishScore < 45)
+
+bool triggerBuy = rawBuyCond and activeDir != 1
+bool triggerSell = rawSellCond and activeDir != -1
+bool triggerLongExit = longExitCond and not triggerSell
+bool triggerShortExit = shortExitCond and not triggerBuy
+
+if triggerBuy
+    activeDir := 1
+    activeEntry := bullEntry
+    activeSL := bullSL
+    activeT1 := bullT1
+    activeT2 := bullT2
+    activeT3 := bullT3
+else if triggerSell
+    activeDir := -1
+    activeEntry := bearEntry
+    activeSL := bearSL
+    activeT1 := bearT1
+    activeT2 := bearT2
+    activeT3 := bearT3
+else if triggerLongExit or triggerShortExit
+    activeDir := 0
+    activeEntry := na
+    activeSL := na
+    activeT1 := na
+    activeT2 := na
+    activeT3 := na
+
+// ============================================================================
+// 9. VISUAL PLOTS & BOUNDED LINE/LABEL MANAGEMENT
+// ============================================================================
+bool isDark = themeMode == "Dark"
+color bullCol = color.new(#10b981, 0)
+color bearCol = color.new(#ef4444, 0)
+color exitCol = color.new(#f59e0b, 0)
+color neutralCol = isDark ? color.new(#94a3b8, 0) : color.new(#475569, 0)
+
+plot(showEmas ? ema9 : na, "EMA 9", color = color.new(#38bdf8, 0), linewidth = 1)
+plot(showEmas ? ema21 : na, "EMA 21", color = color.new(#f59e0b, 0), linewidth = 1)
+plot(showEmas ? ema50 : na, "EMA 50", color = color.new(#a855f7, 0), linewidth = 2)
+plot(showEmas ? ema200 : na, "EMA 200", color = isDark ? color.new(#e2e8f0, 35) : color.new(#1e293b, 35), linewidth = 2)
+plot(showSupertrend ? stVal : na, "Supertrend", color = stDir < 0 ? bullCol : bearCol, linewidth = 2, style = plot.style_linebr)
+plot(showVwap and hasVolumeData ? vwapVal : na, "Session VWAP", color = color.new(#ec4899, 15), linewidth = 1, style = plot.style_circles)
+plot(showSR ? lastResistance : na, "Confirmed Resistance", color = color.new(#ef4444, 50), linewidth = 1, style = plot.style_stepline)
+plot(showSR ? lastSupport : na, "Confirmed Support", color = color.new(#10b981, 50), linewidth = 1, style = plot.style_stepline)
+
+plotshape(triggerBuy, title = "BUY Signal", style = shape.triangleup, location = location.belowbar, color = bullCol, text = "BUY", textcolor = bullCol, size = size.small)
+plotshape(triggerSell, title = "SELL Signal", style = shape.triangledown, location = location.abovebar, color = bearCol, text = "SELL", textcolor = bearCol, size = size.small)
+plotshape(triggerLongExit, title = "LONG EXIT", style = shape.xcross, location = location.abovebar, color = exitCol, text = "EXIT", textcolor = exitCol, size = size.tiny)
+plotshape(triggerShortExit, title = "SHORT EXIT", style = shape.xcross, location = location.belowbar, color = exitCol, text = "EXIT", textcolor = exitCol, size = size.tiny)
+
+var line[] managedLines = array.new_line()
+var label[] managedLabels = array.new_label()
+
+f_drawLevel(float price, color col, string lblText) =>
+    line ln = line.new(bar_index, price, bar_index + levelExtendBars, price, xloc = xloc.bar_index, color = col, width = 1, style = line.style_dashed)
+    label lb = label.new(bar_index + levelExtendBars, price, lblText + " " + str.tostring(price, format.mintick), xloc = xloc.bar_index, style = label.style_label_left, color = color.new(col, 80), textcolor = col, size = size.tiny)
+    array.push(managedLines, ln)
+    array.push(managedLabels, lb)
+    while array.size(managedLines) > 40
+        line.delete(array.shift(managedLines))
+    while array.size(managedLabels) > 40
+        label.delete(array.shift(managedLabels))
+
+if showTradeLevels and (triggerBuy or triggerSell)
+    f_drawLevel(activeEntry, neutralCol, "Entry")
+    f_drawLevel(activeSL, bearCol, "SL")
+    f_drawLevel(activeT1, bullCol, "T1")
+    f_drawLevel(activeT2, bullCol, "T2")
+    f_drawLevel(activeT3, bullCol, "T3")
+
+// ============================================================================
+// 10. TECHNICAL CONFIRMATION DASHBOARD TABLE
+// ============================================================================
+int displayScore = bullishScore >= bearishScore ? bullishScore : bearishScore
+string scoreClass = displayScore >= 90 ? "Very Strong" :
+     displayScore >= 80 ? "Strong" :
+     displayScore >= 60 ? "Moderate" :
+     displayScore >= 40 ? "Neutral" : "Weak"
+
+string currentSignalText = triggerBuy ? "BUY (LONG_ENTRY)" :
+     triggerSell ? "SELL (SHORT_ENTRY)" :
+     (triggerLongExit or triggerShortExit) ? "EXIT" :
+     activeDir == 1 ? "HOLD LONG" :
+     activeDir == -1 ? "HOLD SHORT" : "WAIT"
+
+string htfText = not validHtf ? "INVALID HTF (" + resolvedHtf + " <= chart)" : htfBullishTrend ? "Bullish (" + resolvedHtf + ")" : htfBearishTrend ? "Bearish (" + resolvedHtf + ")" : "Mixed (" + resolvedHtf + ")"
+
+var table dash = table.new(position.top_right, 2, compactMobile ? 5 : 8, border_width = 1)
+if showDashboard and barstate.islast
+    color bgHdr = isDark ? color.new(#0f172a, 10) : color.new(#e2e8f0, 10)
+    color bgRow = isDark ? color.new(#1e293b, 15) : color.new(#f8fafc, 10)
+    color txtCol = isDark ? #f8fafc : #0f172a
+    color sigCol = activeDir == 1 ? bullCol : activeDir == -1 ? bearCol : neutralCol
+
+    table.cell(dash, 0, 0, "TradePulse X", bgcolor = bgHdr, text_color = txtCol, text_size = compactMobile ? size.tiny : size.small)
+    table.cell(dash, 1, 0, strategyVersion, bgcolor = bgHdr, text_color = neutralCol, text_size = compactMobile ? size.tiny : size.small)
+
+    table.cell(dash, 0, 1, "Signal", bgcolor = bgRow, text_color = neutralCol, text_size = size.tiny)
+    table.cell(dash, 1, 1, currentSignalText, bgcolor = bgRow, text_color = sigCol, text_size = size.tiny)
+
+    table.cell(dash, 0, 2, "Tech Score*", bgcolor = bgRow, text_color = neutralCol, text_size = size.tiny)
+    table.cell(dash, 1, 2, str.tostring(displayScore) + "/100 (" + scoreClass + ")", bgcolor = bgRow, text_color = txtCol, text_size = size.tiny)
+
+    table.cell(dash, 0, 3, "Condition", bgcolor = bgRow, text_color = neutralCol, text_size = size.tiny)
+    table.cell(dash, 1, 3, marketCondition, bgcolor = bgRow, text_color = txtCol, text_size = size.tiny)
+
+    table.cell(dash, 0, 4, "HTF Status", bgcolor = bgRow, text_color = neutralCol, text_size = size.tiny)
+    table.cell(dash, 1, 4, htfText, bgcolor = bgRow, text_color = htfBullishTrend ? bullCol : htfBearishTrend ? bearCol : neutralCol, text_size = size.tiny)
+
+    if not compactMobile
+        table.cell(dash, 0, 5, "Bull / Bear", bgcolor = bgRow, text_color = neutralCol, text_size = size.tiny)
+        table.cell(dash, 1, 5, str.tostring(bullishScore) + " / " + str.tostring(bearishScore), bgcolor = bgRow, text_color = txtCol, text_size = size.tiny)
+
+        float rrDisp = activeDir == 1 ? bullRR : activeDir == -1 ? bearRR : math.max(bullRR, bearRR)
+        table.cell(dash, 0, 6, "R:R (T2)", bgcolor = bgRow, text_color = neutralCol, text_size = size.tiny)
+        table.cell(dash, 1, 6, "1:" + str.tostring(rrDisp, "#.##"), bgcolor = bgRow, text_color = txtCol, text_size = size.tiny)
+
+        table.cell(dash, 0, 7, "*Note", bgcolor = bgRow, text_color = neutralCol, text_size = size.tiny)
+        table.cell(dash, 1, 7, "Tech score != win prob", bgcolor = bgRow, text_color = neutralCol, text_size = size.tiny)
+
+// ============================================================================
+// 11. ALERT CONDITIONS & JSON WEBHOOK PAYLOADS
+// ============================================================================
+f_buildWebhookJson(string sigType, string dispLabel, float entryP, float slP, float t1P, float t2P, float t3P, int bScore, int sScore) =>
+    string secPart = webhookSecret != "" ? '"secret":"' + webhookSecret + '",' : ""
+    '{' + secPart +
+     '"source":"TRADINGVIEW",' +
+     '"strategyVersion":"' + strategyVersion + '",' +
+     '"symbol":"' + syminfo.ticker + '",' +
+     '"exchange":"' + syminfo.prefix + '",' +
+     '"timeframe":"' + timeframe.period + '",' +
+     '"higherTimeframe":"' + resolvedHtf + '",' +
+     '"signalType":"' + sigType + '",' +
+     '"displayLabel":"' + dispLabel + '",' +
+     '"candleTimestamp":' + str.tostring(time_close) + ',' +
+     '"candleOpenTimestamp":' + str.tostring(time) + ',' +
+     '"candleCloseTimestamp":' + str.tostring(time_close) + ',' +
+     '"alertGeneratedAt":' + str.tostring(timenow) + ',' +
+     '"entryPrice":' + str.tostring(entryP) + ',' +
+     '"stopLoss":' + str.tostring(nz(slP, 0.0)) + ',' +
+     '"target1":' + str.tostring(nz(t1P, 0.0)) + ',' +
+     '"target2":' + str.tostring(nz(t2P, 0.0)) + ',' +
+     '"target3":' + str.tostring(nz(t3P, 0.0)) + ',' +
+     '"bullishScore":' + str.tostring(bScore) + ',' +
+     '"bearishScore":' + str.tostring(sScore) + ',' +
+     '"marketCondition":"' + marketCondition + '"' +
+     '}'
+
+if triggerBuy
+    alert(f_buildWebhookJson("LONG_ENTRY", "BUY", bullEntry, bullSL, bullT1, bullT2, bullT3, bullishScore, bearishScore), alert.freq_once_per_bar_close)
+else if triggerSell
+    alert(f_buildWebhookJson("SHORT_ENTRY", "SELL", bearEntry, bearSL, bearT1, bearT2, bearT3, bullishScore, bearishScore), alert.freq_once_per_bar_close)
+else if triggerLongExit
+    alert(f_buildWebhookJson("LONG_EXIT", "EXIT", close, na, na, na, na, bullishScore, bearishScore), alert.freq_once_per_bar_close)
+else if triggerShortExit
+    alert(f_buildWebhookJson("SHORT_EXIT", "EXIT", close, na, na, na, na, bullishScore, bearishScore), alert.freq_once_per_bar_close)
+
+alertcondition(triggerBuy, title = "TradePulse X BUY Setup", message = "TradePulse X BUY Signal on {{ticker}} ({{interval}})")
+alertcondition(triggerSell, title = "TradePulse X SELL Setup", message = "TradePulse X SELL Signal on {{ticker}} ({{interval}})")
+alertcondition(triggerLongExit or triggerShortExit, title = "TradePulse X EXIT Alert", message = "TradePulse X EXIT Signal on {{ticker}} ({{interval}})")

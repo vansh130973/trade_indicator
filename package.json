@@ -1,0 +1,49 @@
+{
+  "name": "tradepulse-x",
+  "version": "1.4.0",
+  "private": true,
+  "description": "TradePulse X \u2013 Universal Smart BUY & SELL Indicator & Modular Trading Signal Platform (Manual Trading & Analysis Only)",
+  "license": "PROPRIETARY",
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "database"
+  ],
+  "scripts": {
+    "build:packages": "npm --workspace=@tradepulse/shared run build && npm --workspace=@tradepulse/validation run build && npm --workspace=@tradepulse/market-data run build && npm --workspace=@tradepulse/indicators run build && npm --workspace=@tradepulse/risk-engine run build && npm --workspace=@tradepulse/notifications run build && npm --workspace=@tradepulse/strategy-engine run build && npm --workspace=@tradepulse/broker-adapters run build",
+    "build": "npm run build:packages && npm run build --workspaces --if-present",
+    "typecheck": "npm run build:packages && npm run typecheck --workspaces --if-present",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration",
+    "test:parity": "vitest run tests/parity",
+    "test:security": "vitest run tests/integration/security.test.ts",
+    "test:e2e": "playwright test",
+    "db:generate": "npm --workspace=@tradepulse/database run generate",
+    "db:validate": "npm --workspace=@tradepulse/database run validate",
+    "db:migrate": "npm --workspace=@tradepulse/database run migrate",
+    "db:seed": "npm --workspace=@tradepulse/database run seed",
+    "dev:api": "npm --workspace=@tradepulse/api run dev",
+    "dev:worker": "npm --workspace=@tradepulse/worker run dev",
+    "dev:web": "npm --workspace=@tradepulse/web run dev",
+    "package:release": "bash scripts/package-release.sh 1.4",
+    "test:core": "node --test tests/v14-core.node.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.19.0",
+    "@playwright/test": "^1.50.0",
+    "@types/node": "^22.10.5",
+    "eslint": "^9.19.0",
+    "eslint-plugin-react-hooks": "^5.1.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.22.0",
+    "vitest": "^3.0.5"
+  }
+}

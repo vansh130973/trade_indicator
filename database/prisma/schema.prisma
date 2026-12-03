@@ -1,0 +1,924 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserRole {
+  ADMIN
+  USER
+}
+
+enum BrokerProvider {
+  ANGEL_ONE
+  ZERODHA
+  UPSTOX
+  DHAN
+  GROWW
+  BINANCE
+  TRADINGVIEW_WEBHOOK
+  DEMO_FEED
+}
+
+enum SessionStatus {
+  CONNECTED
+  DISCONNECTED
+  EXPIRED
+  ERROR
+}
+
+enum MarketSegment {
+  EQUITY
+  INDEX
+  EQUITY_FUTURES
+  INDEX_FUTURES
+  STOCK_OPTIONS
+  INDEX_OPTIONS
+  CRYPTO
+  FOREX
+  COMMODITY
+}
+
+enum TradingMode {
+  SCALPING
+  INTRADAY
+  SWING
+  POSITIONAL
+}
+
+enum Timeframe {
+  M1
+  M3
+  M5
+  M15
+  M30
+  H1
+  H4
+  D1
+  W1
+}
+
+enum SignalType {
+  LONG_ENTRY
+  SHORT_ENTRY
+  LONG_EXIT
+  SHORT_EXIT
+  HOLD
+  WAIT
+}
+
+enum SignalLabel {
+  BUY
+  SELL
+  EXIT
+  HOLD
+  WAIT
+}
+
+enum ScoreClassification {
+  WEAK
+  NEUTRAL
+  MODERATE
+  STRONG
+  VERY_STRONG
+}
+
+enum MarketConditionType {
+  BULLISH_TREND
+  BEARISH_TREND
+  SIDEWAYS_MARKET
+  HIGH_VOLATILITY
+  LOW_VOLATILITY
+  BREAKOUT
+  CONSOLIDATION
+  INSUFFICIENT_LIQUIDITY
+  INSUFFICIENT_DATA
+  MARKET_CLOSED
+}
+
+enum OrderSide {
+  BUY
+  SELL
+}
+
+enum PaperOrderStatus {
+  PENDING
+  FILLED
+  CANCELLED
+  REJECTED
+}
+
+enum PositionStatus {
+  OPEN
+  CLOSED
+}
+
+enum BacktestStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  TELEGRAM
+  FCM
+  WEBHOOK
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  SKIPPED_DUPLICATE
+}
+
+// ============================================================================
+// USERS & SETTINGS
+// ============================================================================
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  displayName  String   @map("display_name")
+  role         UserRole @default(ADMIN)
+  isActive     Boolean  @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at") @db.DateTime(3)
+  createdAt    DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  settings             UserSetting?
+  sessions             UserSession[]
+  brokerAccounts       BrokerAccount[]
+  watchlists           Watchlist[]
+  strategies           Strategy[]
+  riskSettings         RiskSetting[]
+  paperTradingAccounts PaperTradingAccount[]
+  backtests            Backtest[]
+  notifications        Notification[]
+  notificationSettings NotificationSetting[]
+  auditLogs            AuditLog[]
+
+  @@map("users")
+}
+
+model UserSession {
+  id        String    @id @default(cuid())
+  userId    String    @map("user_id")
+  jti       String    @unique
+  expiresAt DateTime  @map("expires_at") @db.DateTime(3)
+  revokedAt DateTime? @map("revoked_at") @db.DateTime(3)
+  ipAddress String?   @map("ip_address")
+  userAgent String?   @map("user_agent")
+  createdAt DateTime  @default(now()) @map("created_at") @db.DateTime(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("user_sessions")
+}
+
+model UserSetting {
+  id                  String      @id @default(cuid())
+  userId              String      @unique @map("user_id")
+  theme               String      @default("dark")
+  defaultTradingMode  TradingMode @default(INTRADAY) @map("default_trading_mode")
+  defaultTimeframe    Timeframe   @default(M5) @map("default_timeframe")
+  higherTimeframe     Timeframe   @default(M15) @map("higher_timeframe")
+  timezone            String      @default("Asia/Kolkata")
+  demoMode            Boolean     @default(true) @map("demo_mode")
+  commercialDisabled  Boolean     @default(true) @map("commercial_disabled")
+  preferences         Json?
+  createdAt           DateTime    @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt           DateTime    @updatedAt @map("updated_at") @db.DateTime(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_settings")
+}
+
+// ============================================================================
+// BROKER ACCOUNTS & SESSIONS
+// ============================================================================
+
+model BrokerAccount {
+  id                   String         @id @default(cuid())
+  userId               String         @map("user_id")
+  provider             BrokerProvider
+  label                String
+  clientCode           String?        @map("client_code")
+  encryptedCredentials String         @map("encrypted_credentials") @db.Text
+  readOnly             Boolean        @default(true) @map("read_only")
+  isActive             Boolean        @default(true) @map("is_active")
+  capabilities         Json?
+  createdAt            DateTime       @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt            DateTime       @updatedAt @map("updated_at") @db.DateTime(3)
+
+  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessions BrokerSession[]
+
+  @@index([userId, provider])
+  @@map("broker_accounts")
+}
+
+model BrokerSession {
+  id               String        @id @default(cuid())
+  brokerAccountId  String        @map("broker_account_id")
+  status           SessionStatus @default(DISCONNECTED)
+  encryptedTokens  String?       @map("encrypted_tokens") @db.Text
+  expiresAt        DateTime?     @map("expires_at") @db.DateTime(3)
+  lastHeartbeatAt  DateTime?     @map("last_heartbeat_at") @db.DateTime(3)
+  wsConnected      Boolean       @default(false) @map("ws_connected")
+  lastError        String?       @map("last_error") @db.Text
+  createdAt        DateTime      @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.DateTime(3)
+
+  brokerAccount BrokerAccount @relation(fields: [brokerAccountId], references: [id], onDelete: Cascade)
+
+  @@index([brokerAccountId, status])
+  @@map("broker_sessions")
+}
+
+// ============================================================================
+// EXCHANGES, INSTRUMENTS, SESSIONS & HOLIDAYS
+// ============================================================================
+
+model Exchange {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  country     String
+  timezone    String
+  currency    String
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  instruments Instrument[]
+  sessions    MarketSession[]
+  holidays    MarketHoliday[]
+
+  @@map("exchanges")
+}
+
+model Instrument {
+  id              String        @id @default(cuid())
+  exchangeId      String        @map("exchange_id")
+  symbol          String
+  tradingSymbol   String        @map("trading_symbol")
+  name            String
+  segment         MarketSegment
+  instrumentToken String?       @map("instrument_token")
+  isin            String?
+  tickSize        Decimal       @default(0.05) @map("tick_size") @db.Decimal(18, 6)
+  lotSize         Int           @default(1) @map("lot_size")
+  expiryDate      DateTime?     @map("expiry_date") @db.DateTime(3)
+  strikePrice     Decimal?      @map("strike_price") @db.Decimal(18, 6)
+  optionType      String?       @map("option_type")
+  underlying      String?
+  shortable       Boolean       @default(false)
+  hasVolume       Boolean       @default(true) @map("has_volume")
+  hasVwap         Boolean       @default(true) @map("has_vwap")
+  isActive        Boolean       @default(true) @map("is_active")
+  metadata        Json?
+  createdAt       DateTime      @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt       DateTime      @updatedAt @map("updated_at") @db.DateTime(3)
+
+  exchange            Exchange              @relation(fields: [exchangeId], references: [id], onDelete: Restrict)
+  watchlistItems      WatchlistItem[]
+  candles             Candle[]
+  indicatorSnapshots  IndicatorSnapshot[]
+  signals             Signal[]
+  paperOrders         PaperOrder[]
+  paperPositions      PaperPosition[]
+  paperTrades         PaperTrade[]
+  backtestTrades      BacktestTrade[]
+  optionChainSnapshots OptionChainSnapshot[]
+
+  @@unique([exchangeId, tradingSymbol])
+  @@index([symbol])
+  @@index([segment, isActive])
+  @@index([instrumentToken])
+  @@map("instruments")
+}
+
+model MarketSession {
+  id              String   @id @default(cuid())
+  exchangeId      String   @map("exchange_id")
+  name            String
+  preOpenStart    String?  @map("pre_open_start")
+  marketOpenTime  String   @map("market_open_time")
+  marketCloseTime String   @map("market_close_time")
+  daysOfWeek      String   @default("1,2,3,4,5") @map("days_of_week")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  exchange Exchange @relation(fields: [exchangeId], references: [id], onDelete: Cascade)
+
+  @@unique([exchangeId, name])
+  @@map("market_sessions")
+}
+
+model MarketHoliday {
+  id          String   @id @default(cuid())
+  exchangeId  String   @map("exchange_id")
+  holidayDate DateTime @map("holiday_date") @db.Date
+  description String
+  isFullDay   Boolean  @default(true) @map("is_full_day")
+  createdAt   DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  exchange Exchange @relation(fields: [exchangeId], references: [id], onDelete: Cascade)
+
+  @@unique([exchangeId, holidayDate])
+  @@map("market_holidays")
+}
+
+// ============================================================================
+// WATCHLISTS
+// ============================================================================
+
+model Watchlist {
+  id          String   @id @default(cuid())
+  userId      String   @map("user_id")
+  name        String
+  description String?
+  isDefault   Boolean  @default(false) @map("is_default")
+  createdAt   DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  user  User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items WatchlistItem[]
+
+  @@unique([userId, name])
+  @@map("watchlists")
+}
+
+model WatchlistItem {
+  id           String   @id @default(cuid())
+  watchlistId  String   @map("watchlist_id")
+  instrumentId String   @map("instrument_id")
+  sortOrder    Int      @default(0) @map("sort_order")
+  createdAt    DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  watchlist  Watchlist  @relation(fields: [watchlistId], references: [id], onDelete: Cascade)
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Cascade)
+
+  @@unique([watchlistId, instrumentId])
+  @@map("watchlist_items")
+}
+
+// ============================================================================
+// MARKET DATA: CANDLES & INDICATOR SNAPSHOTS
+// ============================================================================
+
+model Candle {
+  id           String    @id @default(cuid())
+  instrumentId String    @map("instrument_id")
+  timeframe    Timeframe
+  timestamp    DateTime  @db.DateTime(3)
+  open         Decimal   @db.Decimal(18, 6)
+  high         Decimal   @db.Decimal(18, 6)
+  low          Decimal   @db.Decimal(18, 6)
+  close        Decimal   @db.Decimal(18, 6)
+  volume       Decimal   @db.Decimal(20, 4)
+  openInterest Decimal?  @map("open_interest") @db.Decimal(20, 4)
+  isConfirmed  Boolean   @default(true) @map("is_confirmed")
+  dataSource   String    @default("DEMO") @map("data_source")
+  createdAt    DateTime  @default(now()) @map("created_at") @db.DateTime(3)
+
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Cascade)
+
+  @@unique([instrumentId, timeframe, timestamp])
+  @@index([instrumentId, timeframe, timestamp(sort: Desc)])
+  @@map("candles")
+}
+
+model IndicatorSnapshot {
+  id              String    @id @default(cuid())
+  instrumentId    String    @map("instrument_id")
+  timeframe       Timeframe
+  candleTimestamp DateTime  @map("candle_timestamp") @db.DateTime(3)
+  ema9            Decimal?  @db.Decimal(18, 6)
+  ema21           Decimal?  @db.Decimal(18, 6)
+  ema50           Decimal?  @db.Decimal(18, 6)
+  ema200          Decimal?  @db.Decimal(18, 6)
+  sma20           Decimal?  @db.Decimal(18, 6)
+  sma50           Decimal?  @db.Decimal(18, 6)
+  rsi14           Decimal?  @db.Decimal(10, 4)
+  macdLine        Decimal?  @map("macd_line") @db.Decimal(18, 6)
+  macdSignal      Decimal?  @map("macd_signal") @db.Decimal(18, 6)
+  macdHistogram   Decimal?  @map("macd_histogram") @db.Decimal(18, 6)
+  supertrendValue Decimal?  @map("supertrend_value") @db.Decimal(18, 6)
+  supertrendDir   Int?      @map("supertrend_dir")
+  vwap            Decimal?  @db.Decimal(18, 6)
+  atr14           Decimal?  @db.Decimal(18, 6)
+  adx14           Decimal?  @db.Decimal(10, 4)
+  bbUpper         Decimal?  @map("bb_upper") @db.Decimal(18, 6)
+  bbMiddle        Decimal?  @map("bb_middle") @db.Decimal(18, 6)
+  bbLower         Decimal?  @map("bb_lower") @db.Decimal(18, 6)
+  stochRsiK       Decimal?  @map("stoch_rsi_k") @db.Decimal(10, 4)
+  stochRsiD       Decimal?  @map("stoch_rsi_d") @db.Decimal(10, 4)
+  relVolume       Decimal?  @map("rel_volume") @db.Decimal(10, 4)
+  extra           Json?
+  createdAt       DateTime  @default(now()) @map("created_at") @db.DateTime(3)
+
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Cascade)
+
+  @@unique([instrumentId, timeframe, candleTimestamp])
+  @@index([instrumentId, timeframe, candleTimestamp(sort: Desc)])
+  @@map("indicator_snapshots")
+}
+
+// ============================================================================
+// STRATEGIES & VERSIONING
+// ============================================================================
+
+model Strategy {
+  id          String      @id @default(cuid())
+  userId      String?     @map("user_id")
+  slug        String      @unique
+  name        String
+  description String?     @db.Text
+  tradingMode TradingMode @default(INTRADAY) @map("trading_mode")
+  isSystem    Boolean     @default(false) @map("is_system")
+  isActive    Boolean     @default(true) @map("is_active")
+  createdAt   DateTime    @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt   DateTime    @updatedAt @map("updated_at") @db.DateTime(3)
+
+  user      User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  versions  StrategyVersion[]
+  backtests Backtest[]
+
+  @@map("strategies")
+}
+
+model StrategyVersion {
+  id              String   @id @default(cuid())
+  strategyId      String   @map("strategy_id")
+  version         String
+  weightsConfig   Json     @map("weights_config")
+  indicatorConfig Json     @map("indicator_config")
+  filterConfig    Json     @map("filter_config")
+  minScore        Int      @default(70) @map("min_score")
+  minScoreGap     Int      @default(20) @map("min_score_gap")
+  minRiskReward   Decimal  @default(1.5) @map("min_risk_reward") @db.Decimal(8, 2)
+  isValidated     Boolean  @default(false) @map("is_validated")
+  isPublished     Boolean  @default(false) @map("is_published")
+  changelog       String?  @db.Text
+  createdAt       DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  strategy Strategy          @relation(fields: [strategyId], references: [id], onDelete: Cascade)
+  settings StrategySetting[]
+  signals  Signal[]
+  backtests Backtest[]
+
+  @@unique([strategyId, version])
+  @@map("strategy_versions")
+}
+
+model StrategySetting {
+  id                String      @id @default(cuid())
+  strategyVersionId String      @map("strategy_version_id")
+  tradingMode       TradingMode @map("trading_mode")
+  chartTimeframe    Timeframe   @map("chart_timeframe")
+  higherTimeframe   Timeframe   @map("higher_timeframe")
+  allowShort        Boolean     @default(true) @map("allow_short")
+  requireHtfAlign   Boolean     @default(true) @map("require_htf_align")
+  parameters        Json?
+  createdAt         DateTime    @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt         DateTime    @updatedAt @map("updated_at") @db.DateTime(3)
+
+  strategyVersion StrategyVersion @relation(fields: [strategyVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([strategyVersionId, tradingMode])
+  @@map("strategy_settings")
+}
+
+// ============================================================================
+// SIGNALS, CONFIRMATIONS & EVENTS
+// ============================================================================
+
+model Signal {
+  id                  String              @id @default(cuid())
+  instrumentId        String              @map("instrument_id")
+  strategyVersionId   String              @map("strategy_version_id")
+  timeframe           Timeframe
+  higherTimeframe     Timeframe           @map("higher_timeframe")
+  candleTimestamp     DateTime            @map("candle_timestamp") @db.DateTime(3)
+  detectedAt          DateTime            @default(now()) @map("detected_at") @db.DateTime(3)
+  expiresAt           DateTime?           @map("expires_at") @db.DateTime(3)
+  signalType          SignalType          @map("signal_type")
+  displayLabel        SignalLabel         @map("display_label")
+  bullishScore        Int                 @map("bullish_score")
+  bearishScore        Int                 @map("bearish_score")
+  selectedScore       Int                 @map("selected_score")
+  scoreClassification ScoreClassification @map("score_classification")
+  marketCondition     MarketConditionType @map("market_condition")
+  entryPrice          Decimal             @map("entry_price") @db.Decimal(18, 6)
+  stopLoss            Decimal?            @map("stop_loss") @db.Decimal(18, 6)
+  target1             Decimal?            @db.Decimal(18, 6)
+  target2             Decimal?            @db.Decimal(18, 6)
+  target3             Decimal?            @db.Decimal(18, 6)
+  riskRewardRatio     Decimal?            @map("risk_reward_ratio") @db.Decimal(8, 2)
+  dataSource          String              @default("DEMO") @map("data_source")
+  isActive            Boolean             @default(true) @map("is_active")
+  explanation         String              @db.Text
+  metadata            Json?
+  createdAt           DateTime            @default(now()) @map("created_at") @db.DateTime(3)
+
+  instrument      Instrument           @relation(fields: [instrumentId], references: [id], onDelete: Cascade)
+  strategyVersion StrategyVersion      @relation(fields: [strategyVersionId], references: [id], onDelete: Restrict)
+  confirmations   SignalConfirmation[]
+  events          SignalEvent[]
+  notifications   Notification[]
+  paperOrders     PaperOrder[]
+
+  @@unique([instrumentId, strategyVersionId, timeframe, candleTimestamp, signalType])
+  @@index([detectedAt(sort: Desc)])
+  @@index([instrumentId, timeframe, detectedAt(sort: Desc)])
+  @@map("signals")
+}
+
+model SignalConfirmation {
+  id          String  @id @default(cuid())
+  signalId    String  @map("signal_id")
+  component   String
+  weight      Int
+  bullishPts  Int     @map("bullish_pts")
+  bearishPts  Int     @map("bearish_pts")
+  passed      Boolean
+  reason      String  @db.Text
+  values      Json?
+
+  signal Signal @relation(fields: [signalId], references: [id], onDelete: Cascade)
+
+  @@index([signalId])
+  @@map("signal_confirmations")
+}
+
+model SignalEvent {
+  id        String   @id @default(cuid())
+  signalId  String   @map("signal_id")
+  eventType String   @map("event_type")
+  price     Decimal? @db.Decimal(18, 6)
+  message   String   @db.Text
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  signal Signal @relation(fields: [signalId], references: [id], onDelete: Cascade)
+
+  @@index([signalId, createdAt])
+  @@map("signal_events")
+}
+
+// ============================================================================
+// RISK & PAPER TRADING
+// ============================================================================
+
+model RiskSetting {
+  id                       String   @id @default(cuid())
+  userId                   String   @map("user_id")
+  name                     String   @default("Default Conservative")
+  maxRiskPerTradePct       Decimal  @default(1.0) @map("max_risk_per_trade_pct") @db.Decimal(6, 2)
+  maxDailyLossPct          Decimal  @default(3.0) @map("max_daily_loss_pct") @db.Decimal(6, 2)
+  maxPortfolioExposurePct  Decimal  @default(25.0) @map("max_portfolio_exposure_pct") @db.Decimal(6, 2)
+  maxConcurrentPositions   Int      @default(5) @map("max_concurrent_positions")
+  maxTradesPerSession      Int      @default(8) @map("max_trades_per_session")
+  consecutiveLossCooldown  Int      @default(3) @map("consecutive_loss_cooldown")
+  minRiskReward            Decimal  @default(1.5) @map("min_risk_reward") @db.Decimal(6, 2)
+  stopLossMethod           String   @default("ATR") @map("stop_loss_method")
+  atrMultiplier            Decimal  @default(1.5) @map("atr_multiplier") @db.Decimal(6, 2)
+  trailingStopEnabled      Boolean  @default(true) @map("trailing_stop_enabled")
+  breakEvenAt1R            Boolean  @default(true) @map("break_even_at_1r")
+  isActive                 Boolean  @default(true) @map("is_active")
+  createdAt                DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt                DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("risk_settings")
+}
+
+model PaperTradingAccount {
+  id                String   @id @default(cuid())
+  userId            String   @map("user_id")
+  name              String   @default("Default Paper Account")
+  currency          String   @default("INR")
+  initialCapital    Decimal  @default(1000000) @map("initial_capital") @db.Decimal(18, 2)
+  cashBalance       Decimal  @default(1000000) @map("cash_balance") @db.Decimal(18, 2)
+  reservedCapital   Decimal  @default(0) @map("reserved_capital") @db.Decimal(18, 2)
+  usedMargin        Decimal  @default(0) @map("used_margin") @db.Decimal(18, 2)
+  totalCosts        Decimal  @default(0) @map("total_costs") @db.Decimal(18, 2)
+  realizedPnl       Decimal  @default(0) @map("realized_pnl") @db.Decimal(18, 2)
+  dailyRealizedPnl  Decimal  @default(0) @map("daily_realized_pnl") @db.Decimal(18, 2)
+  dailyResetDate    String?  @map("daily_reset_date")
+  tradesToday       Int      @default(0) @map("trades_today")
+  consecutiveLosses Int      @default(0) @map("consecutive_losses")
+  isActive          Boolean  @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orders    PaperOrder[]
+  positions PaperPosition[]
+  trades    PaperTrade[]
+
+  @@map("paper_trading_accounts")
+}
+
+model PaperOrder {
+  id             String           @id @default(cuid())
+  accountId      String           @map("account_id")
+  instrumentId   String           @map("instrument_id")
+  signalId       String?          @map("signal_id")
+  idempotencyKey String?          @unique @map("idempotency_key")
+  side           OrderSide
+  quantity       Int
+  orderType      String           @default("MARKET") @map("order_type")
+  requestedPrice Decimal          @map("requested_price") @db.Decimal(18, 6)
+  executedPrice  Decimal?         @map("executed_price") @db.Decimal(18, 6)
+  reservedAmount Decimal          @default(0) @map("reserved_amount") @db.Decimal(18, 2)
+  stopLoss       Decimal?         @map("stop_loss") @db.Decimal(18, 6)
+  targetPrice    Decimal?         @map("target_price") @db.Decimal(18, 6)
+  commission     Decimal          @default(0) @db.Decimal(18, 4)
+  slippage       Decimal          @default(0) @db.Decimal(18, 4)
+  status         PaperOrderStatus @default(PENDING)
+  notes          String?          @db.Text
+  createdAt      DateTime         @default(now()) @map("created_at") @db.DateTime(3)
+  filledAt       DateTime?        @map("filled_at") @db.DateTime(3)
+
+  account    PaperTradingAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  instrument Instrument          @relation(fields: [instrumentId], references: [id], onDelete: Restrict)
+  signal     Signal?             @relation(fields: [signalId], references: [id], onDelete: SetNull)
+
+  @@index([accountId, createdAt(sort: Desc)])
+  @@map("paper_orders")
+}
+
+model PaperPosition {
+  id              String         @id @default(cuid())
+  accountId       String         @map("account_id")
+  instrumentId    String         @map("instrument_id")
+  side            OrderSide
+  quantity        Int
+  avgEntryPrice   Decimal        @map("avg_entry_price") @db.Decimal(18, 6)
+  reservedCapital Decimal        @default(0) @map("reserved_capital") @db.Decimal(18, 2)
+  usedMargin      Decimal        @default(0) @map("used_margin") @db.Decimal(18, 2)
+  entryCost       Decimal        @default(0) @map("entry_cost") @db.Decimal(18, 4)
+  lastMarkPrice   Decimal?       @map("last_mark_price") @db.Decimal(18, 6)
+  stopLoss        Decimal?       @map("stop_loss") @db.Decimal(18, 6)
+  target1         Decimal?       @db.Decimal(18, 6)
+  target2         Decimal?       @db.Decimal(18, 6)
+  target3         Decimal?       @db.Decimal(18, 6)
+  unrealizedPnl   Decimal        @default(0) @map("unrealized_pnl") @db.Decimal(18, 2)
+  status          PositionStatus @default(OPEN)
+  openedAt        DateTime       @default(now()) @map("opened_at") @db.DateTime(3)
+  closedAt        DateTime?      @map("closed_at") @db.DateTime(3)
+
+  account    PaperTradingAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  instrument Instrument          @relation(fields: [instrumentId], references: [id], onDelete: Restrict)
+
+  @@index([accountId, status])
+  @@index([accountId, instrumentId, status])
+  @@map("paper_positions")
+}
+
+model PaperTrade {
+  id           String    @id @default(cuid())
+  accountId    String    @map("account_id")
+  instrumentId String    @map("instrument_id")
+  side         OrderSide
+  quantity     Int
+  entryPrice   Decimal   @map("entry_price") @db.Decimal(18, 6)
+  exitPrice    Decimal   @map("exit_price") @db.Decimal(18, 6)
+  grossPnl     Decimal   @map("gross_pnl") @db.Decimal(18, 2)
+  costs        Decimal   @db.Decimal(18, 2)
+  netPnl       Decimal   @map("net_pnl") @db.Decimal(18, 2)
+  exitReason   String    @map("exit_reason")
+  journalNotes String?   @map("journal_notes") @db.Text
+  openedAt     DateTime  @map("opened_at") @db.DateTime(3)
+  closedAt     DateTime  @map("closed_at") @db.DateTime(3)
+
+  account    PaperTradingAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  instrument Instrument          @relation(fields: [instrumentId], references: [id], onDelete: Restrict)
+
+  @@index([accountId, closedAt(sort: Desc)])
+  @@map("paper_trades")
+}
+
+// ============================================================================
+// BACKTESTING
+// ============================================================================
+
+model Backtest {
+  id                String         @id @default(cuid())
+  userId            String         @map("user_id")
+  strategyId        String         @map("strategy_id")
+  strategyVersionId String         @map("strategy_version_id")
+  name              String
+  timeframe         Timeframe
+  higherTimeframe   Timeframe      @map("higher_timeframe")
+  startDate         DateTime       @map("start_date") @db.DateTime(3)
+  endDate           DateTime       @map("end_date") @db.DateTime(3)
+  initialCapital    Decimal        @map("initial_capital") @db.Decimal(18, 2)
+  commissionPct     Decimal        @default(0.03) @map("commission_pct") @db.Decimal(8, 4)
+  slippagePct       Decimal        @default(0.05) @map("slippage_pct") @db.Decimal(8, 4)
+  dataSource        String         @default("VERIFIED_HISTORICAL") @map("data_source")
+  status            BacktestStatus @default(QUEUED)
+  config            Json?
+  errorMessage      String?        @map("error_message") @db.Text
+  createdAt         DateTime       @default(now()) @map("created_at") @db.DateTime(3)
+  completedAt       DateTime?      @map("completed_at") @db.DateTime(3)
+
+  user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  strategy        Strategy        @relation(fields: [strategyId], references: [id], onDelete: Restrict)
+  strategyVersion StrategyVersion @relation(fields: [strategyVersionId], references: [id], onDelete: Restrict)
+  trades          BacktestTrade[]
+  metrics         BacktestMetric?
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("backtests")
+}
+
+model BacktestTrade {
+  id           String    @id @default(cuid())
+  backtestId   String    @map("backtest_id")
+  instrumentId String    @map("instrument_id")
+  side         OrderSide
+  quantity     Int
+  entryTime    DateTime  @map("entry_time") @db.DateTime(3)
+  exitTime     DateTime  @map("exit_time") @db.DateTime(3)
+  entryPrice   Decimal   @map("entry_price") @db.Decimal(18, 6)
+  exitPrice    Decimal   @map("exit_price") @db.Decimal(18, 6)
+  stopLoss     Decimal?  @map("stop_loss") @db.Decimal(18, 6)
+  targetPrice  Decimal?  @map("target_price") @db.Decimal(18, 6)
+  grossPnl     Decimal   @map("gross_pnl") @db.Decimal(18, 2)
+  costs        Decimal   @db.Decimal(18, 2)
+  netPnl       Decimal   @map("net_pnl") @db.Decimal(18, 2)
+  rMultiple    Decimal?  @map("r_multiple") @db.Decimal(8, 3)
+  exitReason   String    @map("exit_reason")
+
+  backtest   Backtest   @relation(fields: [backtestId], references: [id], onDelete: Cascade)
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Restrict)
+
+  @@index([backtestId, entryTime])
+  @@map("backtest_trades")
+}
+
+model BacktestMetric {
+  id                 String   @id @default(cuid())
+  backtestId         String   @unique @map("backtest_id")
+  totalTrades        Int      @map("total_trades")
+  winningTrades      Int      @map("winning_trades")
+  losingTrades       Int      @map("losing_trades")
+  winRatePct         Decimal  @map("win_rate_pct") @db.Decimal(6, 2)
+  grossProfit        Decimal  @map("gross_profit") @db.Decimal(18, 2)
+  grossLoss          Decimal  @map("gross_loss") @db.Decimal(18, 2)
+  netProfit          Decimal  @map("net_profit") @db.Decimal(18, 2)
+  profitFactor       Decimal  @map("profit_factor") @db.Decimal(10, 4)
+  maxDrawdownPct     Decimal  @map("max_drawdown_pct") @db.Decimal(8, 4)
+  sharpeRatio        Decimal  @map("sharpe_ratio") @db.Decimal(10, 4)
+  sortinoRatio       Decimal  @map("sortino_ratio") @db.Decimal(10, 4)
+  expectancy         Decimal  @db.Decimal(18, 4)
+  avgRiskReward      Decimal  @map("avg_risk_reward") @db.Decimal(8, 3)
+  maxConsecutiveWins Int      @map("max_consecutive_wins")
+  maxConsecutiveLoss Int      @map("max_consecutive_loss")
+  totalCosts         Decimal  @map("total_costs") @db.Decimal(18, 2)
+  exposurePct        Decimal  @map("exposure_pct") @db.Decimal(8, 2)
+  benchmarkReturnPct Decimal? @map("benchmark_return_pct") @db.Decimal(8, 2)
+  equityCurve        Json     @map("equity_curve")
+  monthlyReturns     Json     @map("monthly_returns")
+
+  backtest Backtest @relation(fields: [backtestId], references: [id], onDelete: Cascade)
+
+  @@map("backtest_metrics")
+}
+
+// ============================================================================
+// FUTURES & OPTIONS
+// ============================================================================
+
+model OptionChainSnapshot {
+  id           String   @id @default(cuid())
+  instrumentId String   @map("instrument_id")
+  underlying   String
+  expiryDate   DateTime @map("expiry_date") @db.DateTime(3)
+  spotPrice    Decimal  @map("spot_price") @db.Decimal(18, 6)
+  pcr          Decimal? @db.Decimal(10, 4)
+  totalCallOi  Decimal? @map("total_call_oi") @db.Decimal(20, 2)
+  totalPutOi   Decimal? @map("total_put_oi") @db.Decimal(20, 2)
+  chainData    Json     @map("chain_data")
+  dataSource   String   @default("DEMO") @map("data_source")
+  capturedAt   DateTime @default(now()) @map("captured_at") @db.DateTime(3)
+
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Cascade)
+
+  @@index([underlying, expiryDate, capturedAt(sort: Desc)])
+  @@map("option_chain_snapshots")
+}
+
+// ============================================================================
+// NOTIFICATIONS, WEBHOOKS, AUDIT & SYSTEM LOGS
+// ============================================================================
+
+model Notification {
+  id             String              @id @default(cuid())
+  userId         String              @map("user_id")
+  signalId       String?             @map("signal_id")
+  channel        NotificationChannel
+  status         NotificationStatus  @default(PENDING)
+  dedupeKey      String              @unique @map("dedupe_key")
+  symbolKey      String?             @map("symbol_key")
+  strategySlug   String?             @map("strategy_slug")
+  cooldownUntil  DateTime?           @map("cooldown_until") @db.DateTime(3)
+  title          String
+  body           String              @db.Text
+  payload        Json?
+  attempts       Int                 @default(0)
+  lastError      String?             @map("last_error") @db.Text
+  sentAt         DateTime?           @map("sent_at") @db.DateTime(3)
+  readAt         DateTime?           @map("read_at") @db.DateTime(3)
+  createdAt      DateTime            @default(now()) @map("created_at") @db.DateTime(3)
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  signal Signal? @relation(fields: [signalId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([userId, symbolKey, strategySlug, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+model NotificationSetting {
+  id              String   @id @default(cuid())
+  userId          String   @map("user_id")
+  emailEnabled    Boolean  @default(false) @map("email_enabled")
+  emailAddress    String?  @map("email_address")
+  telegramEnabled Boolean  @default(false) @map("telegram_enabled")
+  telegramChatId  String?  @map("telegram_chat_id")
+  fcmEnabled      Boolean  @default(false) @map("fcm_enabled")
+  fcmToken        String?  @map("fcm_token") @db.Text
+  inAppEnabled    Boolean  @default(true) @map("in_app_enabled")
+  minScore        Int      @default(70) @map("min_score")
+  cooldownMinutes Int      @default(15) @map("cooldown_minutes")
+  enabledEvents   Json?    @map("enabled_events")
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId])
+  @@map("notification_settings")
+}
+
+model WebhookEvent {
+  id             String   @id @default(cuid())
+  source         String
+  idempotencyKey String   @unique @map("idempotency_key")
+  eventTimestamp DateTime @map("event_timestamp") @db.DateTime(3)
+  signatureValid Boolean  @map("signature_valid")
+  payload        Json
+  processed      Boolean  @default(false)
+  error          String?  @db.Text
+  receivedAt     DateTime @default(now()) @map("received_at") @db.DateTime(3)
+
+  @@index([receivedAt(sort: Desc)])
+  @@map("webhook_events")
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?  @map("user_id")
+  action     String
+  resource   String
+  resourceId String?  @map("resource_id")
+  ipAddress  String?  @map("ip_address")
+  userAgent  String?  @map("user_agent")
+  details    Json?
+  createdAt  DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)])
+  @@index([userId, action])
+  @@map("audit_logs")
+}
+
+model SystemLog {
+  id        String   @id @default(cuid())
+  level     String
+  service   String
+  message   String   @db.Text
+  context   Json?
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+
+  @@index([level, createdAt(sort: Desc)])
+  @@map("system_logs")
+}

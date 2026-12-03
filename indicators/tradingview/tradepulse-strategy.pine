@@ -1,0 +1,239 @@
+//@version=6
+// ============================================================================
+// TradePulse X – Matching Backtesting Strategy (Pine Script v6)
+// Version: v1.4.0
+// Purpose: Realistic non-repainting backtesting parity for TradePulse X.
+//          Orders execute on bar close confirmation -> next bar open (no
+//          process_orders_on_close look-ahead).
+// ============================================================================
+
+strategy(
+     title = "TradePulse X – Smart BUY & SELL Strategy v1.4",
+     shorttitle = "TradePulse X Strat",
+     overlay = true,
+     initial_capital = 1000000,
+     default_qty_type = strategy.percent_of_equity,
+     default_qty_value = 10,
+     commission_type = strategy.commission.percent,
+     commission_value = 0.03,
+     slippage = 2,
+     pyramiding = 0,
+     calc_on_every_tick = false,
+     process_orders_on_close = false
+ )
+
+// ============================================================================
+// 1. INPUTS
+// ============================================================================
+string grpBacktest = "1. Backtesting Controls"
+string directionMode = input.string("Both", "Direction Mode", options = ["Both", "Long Only", "Short Only"], group = grpBacktest)
+int startDate = input.time(timestamp("2024-01-01T00:00:00+00:00"), "Backtest Start", group = grpBacktest)
+int endDate = input.time(timestamp("2027-12-31T23:59:59+00:00"), "Backtest End", group = grpBacktest)
+bool useSessionFilter = input.bool(false, "Restrict Trading Session", group = grpBacktest)
+string sessionWindow = input.session("0925-1515", "Trading Session", group = grpBacktest)
+float riskPerTradePct = input.float(1.0, "Risk Per Trade (% of Equity)", minval = 0.1, maxval = 5.0, step = 0.1, group = grpBacktest)
+bool useRiskSizing = input.bool(true, "Use Risk-Based Position Sizing", group = grpBacktest)
+int lotSizeInput = input.int(1, "Instrument Lot Size", minval = 1, group = grpBacktest)
+
+string grpMode = "2. Trading Mode & HTF"
+string tradingMode = input.string("Intraday", "Trading Mode", options = ["Scalping", "Intraday", "Swing", "Positional"], group = grpMode)
+bool useCustomHtf = input.bool(false, "Override Default Higher Timeframe", group = grpMode)
+string customHtf = input.timeframe("15", "Custom Higher Timeframe", group = grpMode)
+bool requireHtfAlign = input.bool(true, "Require Confirmed HTF Alignment", group = grpMode)
+
+string grpInd = "3. Indicator & Scoring Parameters"
+int emaFastLen = input.int(9, "EMA Fast", minval = 2, group = grpInd)
+int emaMidLen = input.int(21, "EMA Mid", minval = 3, group = grpInd)
+int emaSlowLen = input.int(50, "EMA Slow", minval = 5, group = grpInd)
+int emaTrendLen = input.int(200, "EMA Trend", minval = 20, group = grpInd)
+int rsiLen = input.int(14, "RSI Length", minval = 2, group = grpInd)
+int stAtrLen = input.int(10, "Supertrend ATR Length", minval = 2, group = grpInd)
+float stFactor = input.float(3.0, "Supertrend Multiplier", minval = 0.5, step = 0.1, group = grpInd)
+int adxLen = input.int(14, "ADX Length", minval = 2, group = grpInd)
+float adxMin = input.float(18.0, "Min ADX Trend Strength", minval = 5.0, group = grpInd)
+int atrLen = input.int(14, "ATR Length", minval = 2, group = grpInd)
+int volMaLen = input.int(20, "Volume MA Length", minval = 5, group = grpInd)
+float relVolMin = input.float(1.1, "Min Relative Volume", minval = 0.5, step = 0.1, group = grpInd)
+int minScoreThreshold = input.int(70, "Min Confirmation Score", minval = 40, maxval = 95, group = grpInd)
+int minScoreSeparation = input.int(20, "Min Bull/Bear Score Gap", minval = 5, maxval = 50, group = grpInd)
+
+string grpRisk = "4. Stop-Loss & Targets"
+float atrSlMult = input.float(1.5, "ATR Stop Multiplier", minval = 0.5, step = 0.1, group = grpRisk)
+float targetRMultiple = input.float(2.0, "Primary Take-Profit (R Multiple)", minval = 1.0, maxval = 5.0, step = 0.5, group = grpRisk)
+bool enableTrailing = input.bool(false, "Enable Break-Even at 1R", group = grpRisk)
+
+// ============================================================================
+// 2. INDICATOR & HTF CALCULATIONS
+// ============================================================================
+string defaultHtf = switch tradingMode
+    "Scalping" => "5"
+    "Intraday" => "15"
+    "Swing" => "240"
+    "Positional" => "W"
+    => "15"
+string resolvedHtf = useCustomHtf ? customHtf : defaultHtf
+bool validHtf = timeframe.in_seconds(resolvedHtf) > timeframe.in_seconds(timeframe.period)
+
+float ema9 = ta.ema(close, emaFastLen)
+float ema21 = ta.ema(close, emaMidLen)
+float ema50 = ta.ema(close, emaSlowLen)
+float ema200 = ta.ema(close, emaTrendLen)
+float rsi14 = ta.rsi(close, rsiLen)
+[macdLine, macdSignal, macdHist] = ta.macd(close, 12, 26, 9)
+[stVal, stDir] = ta.supertrend(stFactor, stAtrLen)
+float atr14 = ta.atr(atrLen)
+[diPlus, diMinus, adx14] = ta.dmi(adxLen, adxLen)
+
+bool hasVolumeData = not na(volume) and volume > 0
+float vwapVal = hasVolumeData ? ta.vwap(hlc3) : na
+float volMa = ta.sma(nz(volume, 0.0), volMaLen)
+float relVol = hasVolumeData and volMa > 0 ? volume / volMa : 1.0
+
+float pivHigh = ta.pivothigh(high, 5, 5)
+float pivLow = ta.pivotlow(low, 5, 5)
+var float lastResistance = na
+var float lastSupport = na
+if not na(pivHigh) and barstate.isconfirmed
+    lastResistance := pivHigh
+if not na(pivLow) and barstate.isconfirmed
+    lastSupport := pivLow
+
+// Official confirmed HTF pattern: [1] offsets inside tuple + lookahead_on aligns historical & realtime cleanly
+// WARNING: NEVER enable lookahead_on without explicit [1] offset!
+f_htfSnapshot() =>
+    float e9 = ta.ema(close, emaFastLen)
+    float e21 = ta.ema(close, emaMidLen)
+    float e50 = ta.ema(close, emaSlowLen)
+    [_, sDir] = ta.supertrend(stFactor, stAtrLen)
+    [close[1], e9[1], e21[1], e50[1], sDir[1]]
+
+[htfClose, htfEma9, htfEma21, htfEma50, htfStDir] = request.security(
+     syminfo.tickerid,
+     resolvedHtf,
+     f_htfSnapshot(),
+     gaps = barmerge.gaps_off,
+     lookahead = barmerge.lookahead_on
+ )
+
+bool htfBullishTrend = validHtf and not na(htfEma9) and not na(htfEma21) and htfEma9 > htfEma21 and htfClose > htfEma50 and htfStDir < 0
+bool htfBearishTrend = validHtf and not na(htfEma9) and not na(htfEma21) and htfEma9 < htfEma21 and htfClose < htfEma50 and htfStDir > 0
+
+// ============================================================================
+// 3. WEIGHTED SCORING (IDENTICAL TO INDICATOR v1.0.0)
+// ============================================================================
+int bullEmaPts = (ema9 > ema21 and ema21 > ema50 and (na(ema200) or close > ema200)) ? 20 : (ema9 > ema21 and close > ema21) ? 12 : 0
+int bearEmaPts = (ema9 < ema21 and ema21 < ema50 and (na(ema200) or close < ema200)) ? 20 : (ema9 < ema21 and close < ema21) ? 12 : 0
+int bullRsiPts = (rsi14 >= 55 and rsi14 <= 70) ? 10 : (rsi14 > 50 and rsi14 < 75) ? 5 : 0
+int bearRsiPts = (rsi14 >= 30 and rsi14 <= 45) ? 10 : (rsi14 < 50 and rsi14 > 25) ? 5 : 0
+int bullMacdPts = (macdLine > macdSignal and macdHist > 0) ? 10 : (macdLine > macdSignal) ? 5 : 0
+int bearMacdPts = (macdLine < macdSignal and macdHist < 0) ? 10 : (macdLine < macdSignal) ? 5 : 0
+int bullStPts = stDir < 0 ? 15 : 0
+int bearStPts = stDir > 0 ? 15 : 0
+int bullVwapPts = (not hasVolumeData or na(vwapVal)) ? 5 : (close > vwapVal ? 10 : 0)
+int bearVwapPts = (not hasVolumeData or na(vwapVal)) ? 5 : (close < vwapVal ? 10 : 0)
+int bullVolPts = not hasVolumeData ? 5 : (relVol >= relVolMin and close >= open ? 10 : relVol >= 0.9 ? 4 : 0)
+int bearVolPts = not hasVolumeData ? 5 : (relVol >= relVolMin and close <= open ? 10 : relVol >= 0.9 ? 4 : 0)
+
+float distToRes = not na(lastResistance) and lastResistance > close ? (lastResistance - close) : atr14 * 4.0
+float distToSup = not na(lastSupport) and lastSupport < close ? (close - lastSupport) : atr14 * 4.0
+bool resClearance = distToRes >= atr14 * 1.5
+bool supClearance = distToSup >= atr14 * 1.5
+int bullSrPts = resClearance and (na(lastSupport) or close > lastSupport) ? 15 : 5
+int bearSrPts = supClearance and (na(lastResistance) or close < lastResistance) ? 15 : 5
+
+int bullHtfPts = htfBullishTrend ? 10 : 0
+int bearHtfPts = htfBearishTrend ? 10 : 0
+
+int bullishScore = bullEmaPts + bullRsiPts + bullMacdPts + bullStPts + bullVwapPts + bullVolPts + bullSrPts + bullHtfPts
+int bearishScore = bearEmaPts + bearRsiPts + bearMacdPts + bearStPts + bearVwapPts + bearVolPts + bearSrPts + bearHtfPts
+
+// ============================================================================
+// 4. EXECUTION & EXIT RULES
+// ============================================================================
+bool inDateRange = time >= startDate and time <= endDate
+bool inSession = not useSessionFilter or not na(time(timeframe.period, sessionWindow))
+bool enoughBars = bar_index >= math.max(emaSlowLen, 50)
+float atrPct = close > 0 ? (atr14 / close) * 100.0 : 0.0
+bool lowLiquidity = hasVolumeData and not na(relVol) and relVol < 0.35
+bool safetyPass = validHtf and enoughBars and inDateRange and inSession and not lowLiquidity and atrPct >= 0.05 and atrPct <= 4.0 and not na(adx14) and adx14 >= adxMin
+
+bool allowLong = directionMode == "Both" or directionMode == "Long Only"
+bool allowShort = directionMode == "Both" or directionMode == "Short Only"
+
+bool buySignal = barstate.isconfirmed and allowLong and safetyPass and (not requireHtfAlign or htfBullishTrend) and resClearance and bullishScore >= minScoreThreshold and (bullishScore - bearishScore) >= minScoreSeparation
+bool sellSignal = barstate.isconfirmed and allowShort and safetyPass and (not requireHtfAlign or htfBearishTrend) and supClearance and bearishScore >= minScoreThreshold and (bearishScore - bullishScore) >= minScoreSeparation
+
+float slDistance = math.max(atr14 * atrSlMult, syminfo.mintick * 5)
+float tpDistance = slDistance * targetRMultiple
+float riskAmount = strategy.equity * (riskPerTradePct / 100.0)
+float riskQtyRaw = slDistance > 0 ? riskAmount / (slDistance * syminfo.pointvalue) : 0.0
+float maxAffordableRaw = close > 0 ? (strategy.equity * 0.999) / (close * syminfo.pointvalue) : 0.0
+float boundedUnits = useRiskSizing ? math.min(riskQtyRaw, maxAffordableRaw) : maxAffordableRaw
+int qtyLots = lotSizeInput > 0 ? math.floor(boundedUnits / lotSizeInput) * lotSizeInput : 0
+float calcQty = useRiskSizing ? float(qtyLots) : na
+bool validSizedQty = not useRiskSizing or (not na(calcQty) and calcQty >= lotSizeInput)
+
+var float pendingSlDist = na
+var float pendingTpDist = na
+var float tradeSL = na
+var float tradeTP = na
+var bool fillAnchored = false
+
+if buySignal and validSizedQty and strategy.position_size == 0
+    pendingSlDist := slDistance
+    pendingTpDist := tpDistance
+    tradeSL := math.max(syminfo.mintick, close - slDistance)
+    tradeTP := close + tpDistance
+    fillAnchored := false
+    if useRiskSizing
+        strategy.entry("LONG", strategy.long, qty = calcQty)
+    else
+        strategy.entry("LONG", strategy.long)
+    // Register protective exit immediately on entry signal so protection is active from fill bar
+    strategy.exit("LONG_EXIT_SL_TP", from_entry = "LONG", stop = tradeSL, limit = tradeTP)
+
+if sellSignal and validSizedQty and strategy.position_size == 0
+    pendingSlDist := slDistance
+    pendingTpDist := tpDistance
+    tradeSL := close + slDistance
+    tradeTP := math.max(syminfo.mintick, close - tpDistance)
+    fillAnchored := false
+    if useRiskSizing
+        strategy.entry("SHORT", strategy.short, qty = calcQty)
+    else
+        strategy.entry("SHORT", strategy.short)
+    // Register protective exit immediately on entry signal so protection is active from fill bar
+    strategy.exit("SHORT_EXIT_SL_TP", from_entry = "SHORT", stop = tradeSL, limit = tradeTP)
+
+if strategy.position_size > 0
+    float fillAnchor = strategy.position_avg_price
+    if not fillAnchored and not na(fillAnchor) and not na(pendingSlDist)
+        tradeSL := math.max(syminfo.mintick, fillAnchor - pendingSlDist)
+        tradeTP := fillAnchor + pendingTpDist
+        fillAnchored := true
+    if enableTrailing and not na(fillAnchor) and not na(tradeSL) and high >= fillAnchor + pendingSlDist
+        tradeSL := math.max(tradeSL, fillAnchor)
+    strategy.exit("LONG_EXIT_SL_TP", from_entry = "LONG", stop = tradeSL, limit = tradeTP)
+    if barstate.isconfirmed and (stDir > 0 or ema9 < ema21)
+        strategy.close("LONG", comment = "Trend Exit")
+
+if strategy.position_size < 0
+    float fillAnchor = strategy.position_avg_price
+    if not fillAnchored and not na(fillAnchor) and not na(pendingSlDist)
+        tradeSL := fillAnchor + pendingSlDist
+        tradeTP := math.max(syminfo.mintick, fillAnchor - pendingTpDist)
+        fillAnchored := true
+    if enableTrailing and not na(fillAnchor) and not na(tradeSL) and low <= fillAnchor - pendingSlDist
+        tradeSL := math.min(tradeSL, fillAnchor)
+    strategy.exit("SHORT_EXIT_SL_TP", from_entry = "SHORT", stop = tradeSL, limit = tradeTP)
+    if barstate.isconfirmed and (stDir < 0 or ema9 > ema21)
+        strategy.close("SHORT", comment = "Trend Exit")
+
+if strategy.position_size == 0 and not buySignal and not sellSignal
+    tradeSL := na
+    tradeTP := na
+    fillAnchored := false
+
+plot(ema9, "EMA 9", color = color.new(#38bdf8, 0))
+plot(ema21, "EMA 21", color = color.new(#f59e0b, 0))
+plot(stVal, "Supertrend", color = stDir < 0 ? color.green : color.red, style = plot.style_linebr)
