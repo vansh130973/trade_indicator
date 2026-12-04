@@ -21,6 +21,21 @@ jobs:
       - run: npm run build
       - run: npm run typecheck
       - run: npm run test:unit
+      - name: Setup Python for parity tests
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install Python parity dependencies
+        run: |
+          python -m venv apps/backtesting/.venv
+          apps/backtesting/.venv/bin/python -m pip install -r apps/backtesting/requirements.txt
+
+      - name: Verify Python environment
+        run: |
+          apps/backtesting/.venv/bin/python --version
+          apps/backtesting/.venv/bin/python -m pip check
+
       - run: npm run test:parity
       - run: npm run test:security
 
